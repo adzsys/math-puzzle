@@ -15,6 +15,7 @@ const T = {
   partial: (n, total) => n + ' of ' + total + ' answered. The clock of the current puzzle keeps running.',
   done: score => 'Finished. Score ' + score + '.',
   practice: 'Practice modes (3 minutes)', test: 'Test attempt (not recorded)', history: 'Past quizzes',
+  catchUp: 'Unfinished days of the last week', pastDay: (date, n, total) => date + (n ? '  ·  ' + n + ' of ' + total + ' answered' : ''),
   modes: ['Spark', 'Surge', 'Inferno', 'Mixer'],
   blurbs: ['Easy puzzles, one after another.', 'Medium puzzles that bite back.', 'Hard puzzles, no mercy.', 'Every level shuffled together.'],
   levels: ['Easy', 'Medium', 'Hard', 'Extra hard'],
@@ -115,6 +116,11 @@ const dayKey = d => d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
 const dateOf = key => new Date(+key.slice(0, 4), +key.slice(4, 6) - 1, +key.slice(6, 8));
 const longDate = key => dateOf(key).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 const countFor = key => +key.slice(0, 4) >= 2027 ? [1, 3, 6, 10] : [1, 3, 6, 0];      // easy, medium, hard, extra hard
+
+// A day stays open for a week: it can be played, or finished, as long as it is not completed.
+const CATCH_UP_DAYS = 7, FIRST_DAY = '20261122';
+const daysAgo = n => { const d = new Date(); d.setDate(d.getDate() - n); return dayKey(d); };
+const playable = key => key >= FIRST_DAY && key >= daysAgo(CATCH_UP_DAYS) && key <= daysAgo(0);
 
 // rating(day) = 0.8 * rating before + 0.2 * (average score of that day's games); after 100 days without one, 0.1 and 0.9
 function ratingText(kind) {
@@ -273,22 +279,27 @@ function home() {
     c.append(el('b', longDate(k)), el('p', (whole ? (good ? T.passed : T.failed) + '  ·  ' : '') + T.score + ' ' + format(score) + '  ·  ' + T.rightOf(d.result.filter(r => r === 1).length, d.set.length), good ? 'good' : whole ? 'bad' : 'muted'));
     return c;
   }).filter(Boolean);
+  const open = Array.from({ length: CATCH_UP_DAYS }, (_, i) => daysAgo(i + 1)).filter(playable).map(k => {
+    const d = dailySaved(k), n = d ? answered(d) : 0, all = d ? d.set.length : countFor(k).reduce((a, b) => a + b);
+    return n < all ? button(T.pastDay(longDate(k), n, all), '', () => startAfterSync(k)) : null;
+  }).filter(Boolean);
   const install = navigator.standalone === false ? el('p', T.install, 'card') : null;
   syncCard = el('div', undefined, 'card stack');
   syncShow();
   accountCard = el('div', undefined, 'card stack');
   accountShow();
-  const daily = button(done === 0 ? T.start : done < total ? T.resume : T.see, 'main', async () => {
-    // another device may have answered already: look first, but never wait long
+  // another device may have answered already: look first, but never wait long
+  async function startAfterSync(key) {
     if (Sync.state() === 'ready' && navigator.onLine) {
       daily.disabled = true; daily.textContent = T.checking;
       await Promise.race([sync(), new Promise(r => setTimeout(r, 5000))]);
       if (game) return;
     }
-    startDaily();
-  });
+    startDaily(key);
+  }
+  const daily = button(done === 0 ? T.start : done < total ? T.resume : T.see, 'main', () => startAfterSync(dayKey(new Date())));
   const now = season();
-  show(title(now), install, notice ? el('p', notice, 'card bad') : null, card, daily, el('p', T.rating + ratingText(0), 'muted'), Season.card(now),
+  show(title(now), install, notice ? el('p', notice, 'card bad') : null, card, daily, open.length ? el('h2', T.catchUp) : null, ...open, el('p', T.rating + ratingText(0), 'muted'), Season.card(now),
     el('h2', T.practice), ...modes, button(T.test, '', startTest), past.length ? el('h2', T.history) : null, ...past,
     iconCard(), accountCard, syncCard, el('p', Sync.state() === 'off' || Sync.state() === 'out' ? T.privacy : T.privacySync, 'muted'));
   notice = '';
@@ -298,8 +309,8 @@ function begin(kind, set, more) {
   game = Object.assign({ kind: kind, set: set, result: set.map(() => -1), seconds: set.map(() => 0), at: set.map(() => 0), idx: 0, startIdx: -1, start: Date.now(), revealed: false, finished: false, chosen: -1, why: '' }, more);
 }
 function keep() { return write('daily.' + game.day, { set: game.set, result: game.result, seconds: game.seconds, at: game.at, startIdx: game.startIdx, start: game.start }); }
-function startDaily() {
-  const day = dayKey(new Date()), saved = dailySaved(day);
+function startDaily(day) {
+  const saved = dailySaved(day);
   begin('daily', saved ? saved.set : setFor(countFor(day), seeded(+day)), { day: day });
   if (saved) Object.assign(game, { result: saved.result, seconds: saved.seconds, at: saved.at || game.at, startIdx: saved.startIdx, start: saved.start });
   resumeDaily();
@@ -319,7 +330,7 @@ function startPractice(mode) { begin('practice', practiceSet(mode), { mode: mode
 
 const elapsed = () => Math.max(0, (Date.now() - game.start) / 1000);
 function stale() {
-  if (game.kind === 'daily' && !game.finished && game.day !== dayKey(new Date())) { home(); return true; }
+  if (game.kind === 'daily' && !game.finished && !playable(game.day)) { home(); return true; }
   if (game.kind === 'practice' && !game.finished && Date.now() >= game.ends) { finishPractice(); return true; }
   return false;
 }
@@ -377,7 +388,7 @@ function render() {
       const n = game.set.filter(q => q.l === level).length;
       if (n) c.append(el('p', name + ': ' + T.of(game.set.filter((q, i) => q.l === level && game.result[i] === 1).length, n)));
     });
-    if (game.kind === 'daily') c.append(el('p', T.tomorrow, 'muted'));
+    if (game.kind === 'daily' && game.day === dayKey(new Date())) c.append(el('p', T.tomorrow, 'muted'));
     const back = button(T.back, 'main', home);
     keyed = { Escape: back };
     show(c, note ? el('p', note, 'muted') : null, game.kind === 'daily' ? Season.card(season()) : null, back);

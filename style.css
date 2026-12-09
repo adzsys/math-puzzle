@@ -1,9 +1,9 @@
-:root { --bg: rgb(244,245,248); --card: rgb(255,255,255); --line: rgb(200,202,212); --text: rgb(24,24,30); --muted: rgb(88,90,104); --brand: rgb(0,99,204); --good: rgb(21,128,61); --bad: rgb(185,28,28) }
+:root { --bg: rgb(245,245,247); --card: rgb(255,255,255); --line: rgb(210,210,215); --text: rgb(29,29,31); --muted: rgb(92,92,100); --brand: rgb(0,102,204); --good: rgb(21,128,61); --bad: rgb(185,28,28) }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: rgb(16,16,20); --card: rgb(27,27,34); --line: rgb(52,52,63); --text: rgb(236,236,242); --muted: rgb(160,160,174); --brand: rgb(77,166,255); --good: rgb(48,209,88); --bad: rgb(255,105,97) }
+  :root { --bg: rgb(28,28,30); --card: rgb(44,44,46); --line: rgb(72,72,74); --text: rgb(245,245,247); --muted: rgb(165,165,172); --brand: rgb(77,166,255); --good: rgb(48,209,88); --bad: rgb(255,105,97) }
 }
 * { box-sizing: border-box; margin: 0; padding: 0 }
-body { background: var(--bg); color: var(--text); font: 1rem/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; -webkit-text-size-adjust: 100%;
+body { background: var(--bg); color: var(--text); font: 1rem/1.45 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', sans-serif; -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%;
   padding: calc(env(safe-area-inset-top) + 1rem) calc(env(safe-area-inset-right) + 1rem) calc(env(safe-area-inset-bottom) + 1rem) calc(env(safe-area-inset-left) + 1rem) }
 main { max-width: 36rem; margin: 0 auto; display: flex; flex-direction: column; gap: .75rem }
 h1 { font-size: 1.4rem }
@@ -71,3 +71,16 @@ progress::-webkit-progress-value { background: var(--brand) }
 progress::-moz-progress-bar { background: var(--brand) }
 @media (prefers-reduced-motion: reduce) { #sky i { animation: none } }
 @media (forced-colors: active) { #sky { display: none } .season body { background: Canvas } }
+
+/* macOS look: frosted rounded cards with a soft shadow, pill-sized controls, quiet motion. */
+h1 { font-weight: 700; letter-spacing: -.02em }
+h2 { font-weight: 600; letter-spacing: -.01em }
+.card { border-radius: 1.25rem; border-color: color-mix(in srgb, var(--line) 70%, transparent); background: color-mix(in srgb, var(--card) 86%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(150%); backdrop-filter: blur(20px) saturate(150%); box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 24px rgba(0,0,0,.06) }
+button { border-radius: .75rem; background: color-mix(in srgb, var(--card) 86%, transparent); border-color: color-mix(in srgb, var(--line) 70%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(150%); backdrop-filter: blur(20px) saturate(150%); box-shadow: 0 1px 2px rgba(0,0,0,.06); transition: background-color .12s ease, box-shadow .12s ease, transform .12s ease }
+button:active:not(:disabled) { transform: scale(.99) }
+button.main { background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 88%, white), var(--brand)); border-color: transparent; box-shadow: 0 1px 2px rgba(0,0,0,.2) }
+.season button.main { background: linear-gradient(180deg, color-mix(in srgb, var(--brand) 88%, white), var(--brand)); border-color: transparent }
+.stack input { border-radius: .75rem }
+@media (prefers-reduced-motion: reduce) { button { transition: none } button:active:not(:disabled) { transform: none } }

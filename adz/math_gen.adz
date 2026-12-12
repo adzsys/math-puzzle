@@ -1,0 +1,733 @@
+# The puzzle generator of Math Puzzle: a port of src\MathPuzzleGen.cs and MathPuzzleHard.cs. The same date gives the same
+# puzzles as the C# app, because it draws the same random numbers in the same order (dotnet_random.adz).
+# A puzzle is (level, family, question, five answers, index of the right one, explanation); the fifth answer is "None of these".
+use "dotnet_random.adz" as net
+use math
+
+let NAMES = ["Mia", "Ravi", "Anika", "Tomas", "Lena", "Kofi", "Priya", "Jonas", "Sara", "Omar", "Yuki", "Elena", "Dev", "Nadia"]
+let MINUS = "−"
+let TIMES = "×"
+let DOTS = "⋯"
+let NONE = "None of these"
+let EASY = 1
+let MEDIUM = 3
+let HARD = 6
+let EXTRA = 10
+let EXTRA_FROM_YEAR = 2027
+let SUPS = ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"]
+
+# ----- helpers -----
+fn sup(n: int) -> str:
+    let mut out = ""
+    for c in str(n).chars():
+        out += SUPS[int(c)]
+    return out
+
+fn group(digits: str) -> str:
+    let mut out = ""
+    let n = len(digits)
+    for i in 0..n:
+        if i > 0 and (n - i) % 3 == 0:
+            out += ","
+        out += digits[i..i + 1]
+    return out
+
+fn n0(v: int) -> str:
+    return ("-" if v < 0 else "") + group(str(abs(v)))
+
+fn money(v: int) -> str:
+    return "$" + n0(v)
+
+fn pad(v: int, width: int) -> str:
+    let mut s = str(v)
+    while len(s) < width:
+        s = "0" + s
+    return s
+
+fn show(kind: str, v: int) -> str:
+    if kind == "money":
+        return money(v)
+    if kind == "deg":
+        return str(v) + "°"
+    if kind == "two":
+        return pad(v, 2)
+    if kind == "three":
+        return pad(v, 3)
+    return n0(v)
+
+fn gcd(a: int, b: int) -> int:
+    let mut x = abs(a)
+    let mut y = abs(b)
+    while y != 0:
+        let t = x % y
+        x = y
+        y = t
+    return x
+
+fn lcm(a: int, b: int) -> int:
+    return a // gcd(a, b) * b
+
+fn ipow(b: int, e: int) -> int:
+    let mut x = 1
+    for i in 0..e:
+        x *= b
+    return x
+
+fn pow_mod(base: int, e: int, m: int) -> int:
+    let mut x = 1 % m
+    let b = base % m
+    for i in 0..e:
+        x = x * b % m
+    return x
+
+fn choose(n: int, k: int) -> int:
+    if k < 0 or k > n:
+        return 0
+    let mut x = 1
+    for i in 1..k + 1:
+        x = x * (n - k + i) // i
+    return x
+
+# Math.Round: halves go to the even number
+fn round_even(x: float) -> int:
+    let f = math.floor(x)
+    let d = x - f
+    if d > 0.5:
+        return int(f) + 1
+    if d < 0.5:
+        return int(f)
+    return int(f) if int(f) % 2 == 0 else int(f) + 1
+
+fn range_step(a: int, b: int, step: int):
+    let mut out = []
+    let mut v = a
+    while v < b:
+        out.push(v)
+        v += step
+    return out
+
+fn quad(b: int, c: int) -> str:
+    let mut s = "x²"
+    if b != 0:
+        s += (" " + MINUS + " ") if b < 0 else " + "
+        s += "" if abs(b) == 1 else str(abs(b))
+        s += "x"
+    if c != 0:
+        s += (" " + MINUS + " ") if c < 0 else " + "
+        s += str(abs(c))
+    return s + " = 0"
+
+fn cubic(a2: int, a1: int, a0: int) -> str:
+    let mut s = "x³"
+    for (c, v) in [(a2, "x²"), (a1, "x"), (a0, "")]:
+        if c != 0:
+            s += (" " + MINUS + " ") if c < 0 else " + "
+            let m = abs(c)
+            if m != 1 or len(v) == 0:
+                s += str(m)
+            s += v
+    return s + " = 0"
+
+fn pick(mut r, items):
+    return items[net.next_below(r, len(items))]
+
+# the list in the order of fresh random keys, like LINQ's OrderBy(x => r.Next()) (equal keys keep their order)
+fn by_random_keys(mut r, items):
+    let mut keyed = []
+    let mut i = 0
+    for x in items:
+        keyed.push((net.next_any(r), i))
+        i += 1
+    keyed.sort()
+    return keyed.map(|k| items[k[1]])
+
+fn fits(v: int, answer: int, chosen, digits: bool) -> bool:
+    return not (v == answer or v in chosen or (answer >= 0 and v < 0) or (digits and (v < 0 or v > 9)))
+
+# four answers with the right one among them (or "None of these" about one time in five)
+fn make(mut r, family: str, text: str, answer: int, why: str, wrong, kind: str = "n0", mod: int = 0, digits: bool = false):
+    let mut chosen = []
+    for w0 in by_random_keys(r, wrong):
+        let v = w0 % mod if mod > 0 else w0
+        if fits(v, answer, chosen, digits):
+            chosen.push(v)
+        if len(chosen) == 4:
+            break
+    if len(chosen) < 4:
+        let mut fill = []
+        if digits:
+            for d in 0..10:
+                fill.push(d)
+        else:
+            for o in [1, -1, 2, -2, 10, -10, 5, -5, 3, -3, 20, -20, 100, -100, 7, -7]:
+                fill.push(answer + o)
+        for f0 in by_random_keys(r, fill):
+            let v = f0 % mod if mod > 0 else f0
+            if fits(v, answer, chosen, digits):
+                chosen.push(v)
+            if len(chosen) == 4:
+                break
+    if len(chosen) < 3:
+        return None
+    let none = len(chosen) >= 4 and net.next_below(r, 5) == 0
+    if not none:
+        while len(chosen) > 3:
+            chosen.pop()
+        chosen.push(answer)
+    chosen.sort()
+    let mut options = chosen.map(|v| show(kind, v))
+    options.push(NONE)
+    let mut correct = 4
+    if not none:
+        correct = 0
+        while chosen[correct] != answer:
+            correct += 1
+    let note = ("None of the four is right: the answer is " + show(kind, answer) + ". " + why) if none else why
+    return (family, text, options, correct, note)
+
+# ===== easy =====
+fn round_trip(mut r):
+    let mut pairs = []
+    for a in range_step(20, 101, 5):
+        for b in range_step(a + 5, 101, 5):
+            if 2 * a * b % (a + b) == 0:
+                pairs.push((a, b))
+    let pr = pairs[net.next_below(r, len(pairs))]
+    let x = pr[0]
+    let y = pr[1]
+    let avg = 2 * x * y // (x + y)
+    let who = pick(r, NAMES)
+    let text = f"{who} drives from home to a lake at {x} km/h and comes back along the same road at {y} km/h. What is {who}'s average speed, in km/h, for the whole round trip?"
+    return make(r, "roundtrip", text, avg, f"Total distance / total time, not the mean of the speeds: 2{TIMES}{x}{TIMES}{y} / ({x} + {y}) = {avg}.",
+        [(x + y) // 2, (x + y) // 2 + 1, avg + 4, avg - 3, y - 5])
+
+fn tank_pumps(mut r):
+    let mut pairs = []
+    for a in 6..61:
+        for b in a + 1..61:
+            if (a * b) % (a + b) == 0 and a * b // (a + b) >= 3:
+                pairs.push((a, b))
+    let pr = pairs[net.next_below(r, len(pairs))]
+    let a1 = pr[0]
+    let b1 = pr[1]
+    let h = a1 * b1 // (a1 + b1)
+    let text = f"Pump A can fill an empty tank by itself in {a1} hours. Pump B can fill it by itself in {b1} hours. Both pumps are switched on together at the same moment. After how many hours is the tank full?"
+    return make(r, "pumps", text, h, f"In one hour they fill 1/{a1} + 1/{b1} = {a1 + b1}/{a1 * b1} of the tank, so {a1 * b1}/{a1 + b1} = {h} hours.",
+        [(a1 + b1) // 2, a1 + b1, a1 * b1 // max(1, b1 - a1), a1, h + 2, h - 1])
+
+fn up_down(mut r):
+    let steps = [10, 20, 30, 40, 50]
+    let n = 100 * net.next_between(r, 2, 10)
+    let p = steps[net.next_below(r, 5)]
+    let q = steps[net.next_below(r, 5)]
+    let fin = n * (100 + p) * (100 - q) // 10000
+    if fin == n:
+        return None
+    let text = f"A phone costs {money(n)}. The shop raises the price by {p}%. A month later it lowers the new price by {q}%. What is the final price?"
+    return make(r, "updown", text, fin, f"Multipliers, not additions: {money(n)} {TIMES} {100 + p}% {TIMES} {100 - q}% = {money(fin)}.",
+        [n, n * (100 + p - q) // 100, n * (100 + p) // 100, n * (100 - q) // 100, n + p - q], "money")
+
+fn age_then(mut r):
+    let mut found = []
+    for n in [4, 5, 6, 8, 10]:
+        for a in [3, 4, 5, 6, 7]:
+            for b in [2, 3]:
+                if a > b and n * (a + b - 2) % (a - b) == 0:
+                    let s = n * (a + b - 2) // (a - b)
+                    if s > n and s < 40:
+                        found.push((n, a, b, s, a * (s - n) + n))
+    let f = found[net.next_below(r, len(found))]
+    let nn = f[0]
+    let aa = f[1]
+    let bb = f[2]
+    let son = f[3]
+    let mum = f[4]
+    let i = net.next_below(r, len(NAMES))
+    let mut j = net.next_below(r, len(NAMES))
+    while j == i:
+        j = net.next_below(r, len(NAMES))
+    let m = NAMES[i]
+    let c = NAMES[j]
+    let text = f"{nn} years ago, {m} was {aa} times as old as {c}. In {nn} years' time, {m} will be {bb} times as old as {c}. How old is {m} today?"
+    return make(r, "agethen", text, mum, f"With {c} = x today: {m} is {aa}(x{MINUS}{nn})+{nn} and also {bb}(x+{nn}){MINUS}{nn}. That gives x = {son}, so {m} is {mum}.",
+        [son, mum - nn, mum + nn, aa * son, mum + 5, son + nn])
+
+fn league_games(mut r):
+    let n = net.next_between(r, 6, 21)
+    let twice = net.next_below(r, 2) == 0
+    let games = n * (n - 1) if twice else n * (n - 1) // 2
+    let how = "twice, once at home and once away" if twice else "once"
+    let text = f"{n} teams enter a league. Every team plays each of the other teams exactly {how}. How many matches are played altogether?"
+    let tail = " matches counted per team, and each home-and-away pair is two different matches." if twice else ", but that counts every match twice, so halve it."
+    return make(r, "league", text, games, f"Each team plays {n - 1} others: {n}{TIMES}{n - 1}{tail}",
+        [n * (n - 1) // 2, n * n, n * (n - 1) // 2 * 2 - n, n * (n - 2), n * (n - 1) // 2 if twice else n * (n - 1)])
+
+fn by_cycle(x: int, e: int) -> int:
+    return pow_mod(x, 4 if e % 4 == 0 else e % 4, 10)
+
+fn units_digit(mut r):
+    let bases = [2, 3, 7, 8, 9, 4]
+    let a = bases[net.next_below(r, len(bases))]
+    let b = bases[net.next_below(r, len(bases))]
+    let n = net.next_between(r, 21, 100)
+    let m = net.next_between(r, 21, 100)
+    let ans = (by_cycle(a, n) + by_cycle(b, m)) % 10
+    let text = f"What is the units digit of {a}{sup(n)} + {b}{sup(m)}?"
+    return make(r, "units", text, ans, f"Last digits repeat every 4 powers. {a}{sup(n)} ends in {by_cycle(a, n)} and {b}{sup(m)} ends in {by_cycle(b, m)}, so the sum ends in {ans}.",
+        [(a + b) % 10, (by_cycle(a, n) + by_cycle(b, 1 + m % 4 + 1)) % 10, (by_cycle(a, n) * by_cycle(b, m)) % 10, by_cycle(a, n)], "n0", 0, true)
+
+fn trailing_zeros(mut r):
+    let n = net.next_between(r, 60, 401)
+    let z = n // 5 + n // 25 + n // 125 + n // 625
+    let text = f"All the whole numbers from 1 to {n} are multiplied together. How many zeros does the product end with?"
+    return make(r, "zeros", text, z, f"Every zero needs a 2 and a 5, and 5s are the scarce ones: {n}/5 + {n}/25 + {n}/125 = {z}.",
+        [n // 5, n // 10, n // 5 + n // 25 + (0 if n // 125 > 0 else 1), n // 5 + n // 25 - 1, n // 4])
+
+fn clock_angle(mut r):
+    let h = net.next_between(r, 1, 12)
+    let m = 2 * net.next_between(r, 0, 30)
+    let mut ang = abs(30.0 * h - 5.5 * m)
+    if ang > 180:
+        ang = 360 - ang
+    if ang < 1:
+        return None
+    let ans = round_even(ang)
+    let text = f"On an accurate analogue clock it is {h}:{pad(m, 2)}. What is the smaller angle, in degrees, between the hour hand and the minute hand?"
+    return make(r, "clock", text, ans, f"The minute hand moves 6° a minute and the hour hand 0.5° a minute, so the gap is |30{TIMES}{h} {MINUS} 5.5{TIMES}{m}| = {ans}° (or {360 - ans}° the long way round).",
+        [abs(30 * h - 6 * m) % 180, 360 - ans, abs(30 * h - m), ans + 15, ans - 15], "deg")
+
+# ===== medium =====
+fn vieta_cubes(mut r):
+    let p1 = net.next_between(r, -6, 10)
+    let p2 = net.next_between(r, -6, 10)
+    if p1 == 0 or p2 == 0 or p1 == p2:
+        return None
+    let s = p1 + p2
+    let pr = p1 * p2
+    let ans = s * s * s - 3 * s * pr
+    let text = f"The equation {quad(-s, pr)} has two roots, r and t. Without solving it, find r³ + t³."
+    return make(r, "vieta", text, ans, f"r + t = {s} and rt = {pr}. Then r³ + t³ = (r+t)³ {MINUS} 3rt(r+t) = {s * s * s} {MINUS} {3 * s * pr} = {ans}.",
+        [s * s * s, s * s * s + 3 * s * pr, s * s - 2 * pr, s * s * s - s * pr, s * s * s - 3 * pr])
+
+fn divisor_count(mut r):
+    let a = net.next_between(r, 2, 6)
+    let b = net.next_between(r, 1, 5)
+    let c = net.next_between(r, 1, 4)
+    let even = net.next_below(r, 2) == 0
+    let n = ipow(2, a) * ipow(3, b) * ipow(5, c)
+    let form = "2" + (sup(a) if a > 1 else "") + " " + TIMES + " 3" + (sup(b) if b > 1 else "") + " " + TIMES + " 5" + (sup(c) if c > 1 else "")
+    let ans = a * (b + 1) * (c + 1) if even else (a + 1) * (b + 1) * (c + 1)
+    let text = f"N = {form} = {n0(n)}. How many positive whole numbers divide N exactly" + (" and are even" if even else "") + "?"
+    let why = (f"An even divisor needs at least one 2: choose 2-exponent 1..{a} ({a} ways), 3-exponent in {b + 1} ways, 5-exponent in {c + 1} ways." if even
+        else f"Each prime's exponent can be chosen in (exponent + 1) ways: {a + 1}{TIMES}{b + 1}{TIMES}{c + 1} = {ans}.")
+    return make(r, "divisors", text, ans, why,
+        [a + b + c + 3, a * b * c, (a + 1) * (b + 1) * (c + 1) if even else a * (b + 1) * (c + 1), (a + 1) * (b + 1) * (c + 1) - 1, ans + (b + 1)])
+
+fn last_two_digits(mut r):
+    let bases = [3, 7, 9, 11, 13, 17, 19, 21, 23, 27, 29, 31]
+    let a = bases[net.next_below(r, len(bases))]
+    let n = net.next_between(r, 41, 401)
+    let ans = pow_mod(a, 20 if n % 20 == 0 else n % 20, 100)
+    let text = f"What are the last two digits of {a}{sup(n)}?"
+    return make(r, "last2", text, ans, f"The last two digits of a number coprime to 100 repeat with a period that divides 20, so only {n} mod 20 = {n % 20} matters. That gives {pad(ans, 2)}.",
+        [pow_mod(a, 10 if n % 10 == 0 else n % 10, 100), pow_mod(a, 4 if n % 4 == 0 else n % 4, 100), pow_mod(a, 2, 100), (a * (n % 100)) % 100, pow_mod(a, n % 20 + 1, 100)], "two", 100)
+
+fn neither_nor(mut r):
+    let a = net.next_between(r, 2, 10)
+    let b = net.next_between(r, 3, 13)
+    let n = net.next_between(r, 100, 1000)
+    if a == b or gcd(a, b) == 1:
+        return None
+    let l = lcm(a, b)
+    let ans = n - n // a - n // b + n // l
+    let text = f"How many whole numbers from 1 to {n} are divisible by neither {a} nor {b}?"
+    return make(r, "neither", text, ans, f"Numbers divisible by {a}: {n // a}; by {b}: {n // b}; by both (so by {l}): {n // l}. Remove the union: {n} {MINUS} {n // a} {MINUS} {n // b} + {n // l} = {ans}.",
+        [n - n // a - n // b, n // a + n // b - n // l, n - n // l, n - n // a - n // b + n // (a * b), ans + n // l])
+
+fn candy_ways(mut r):
+    let k = net.next_between(r, 3, 5)
+    let m = net.next_between(r, 1, 3)
+    let n = net.next_between(r, 9, 15)
+    let who = pick(r, NAMES)
+    let ans = choose(n - k * (m - 1) - 1, k - 1)
+    let least = "one sweet" if m == 1 else f"{m} sweets"
+    let text = f"{who} has {n} identical sweets to give to {k} different friends. Every friend must get at least {least}, and all {n} sweets are given out. In how many ways can this be done?"
+    return make(r, "stars", text, ans, f"Give each friend the minimum first, leaving {n - k * m} to share freely among {k} friends: C({n - k * m + k - 1}, {k - 1}) = {ans}.",
+        [choose(n + k - 1, k - 1), choose(n, k - 1), choose(n - 1, k), choose(n - 1, k - 1) + (choose(n - 1, k - 2) if m == 1 else 0), choose(n - k * m + k - 1, k)])
+
+fn digit_sum_of(v: int) -> int:
+    let mut s = 0
+    let mut x = v
+    while x > 0:
+        s += x % 10
+        x = x // 10
+    return s
+
+fn digit_sum(mut r):
+    let k = net.next_between(r, 10, 17)
+    let m = net.next_between(r, 2, 99)
+    let ans = 9 * (k - 2) + digit_sum_of(100 - m)
+    let text = f"What is the sum of all the digits of the number 10{sup(k)} {MINUS} {m}?"
+    return make(r, "digitsum", text, ans, f"10{sup(k)} {MINUS} {m} is {k - 2} nines followed by {100 - m} (as two digits): 9{TIMES}{k - 2} + {digit_sum_of(100 - m)} = {ans}.",
+        [9 * k - digit_sum_of(m), 9 * k, 9 * (k - 1) + digit_sum_of(100 - m), 9 * (k - 2) + digit_sum_of(m), 9 * (k - 2)])
+
+fn telescope_product(mut r):
+    let n = net.next_between(r, 8, 31)
+    let mut num = 1
+    let mut den = 1
+    for k in 2..n + 1:
+        num *= k * k - 1
+        den *= k * k
+        let g = gcd(num, den)
+        num = num // g
+        den = den // g
+    let ans = num + den
+    let text = f"Evaluate the product (1 {MINUS} 1/2²)(1 {MINUS} 1/3²)(1 {MINUS} 1/4²) {DOTS} (1 {MINUS} 1/{n}²). Written as a fraction p/q in lowest terms, what is p + q?"
+    return make(r, "telescope", text, ans, f"Each factor is (k{MINUS}1)(k+1)/k². Everything cancels in a chain, leaving ({n}+1)/(2{TIMES}{n}) = {n + 1}/{2 * n} = {num}/{den}.",
+        [3 * n + 1, 2 * n, n + 1, n, 3 * n + 1 - gcd(n + 1, 2 * n) * 2])
+
+fn almost_multiple(mut r):
+    let sets = [[4, 5, 6], [3, 4, 5], [5, 6, 8], [4, 6, 9], [6, 8, 9], [5, 8, 10], [6, 9, 12], [7, 8, 9], [4, 7, 9]]
+    let s = sets[net.next_below(r, len(sets))]
+    let d = net.next_between(r, 1, 4)
+    let l = lcm(lcm(s[0], s[1]), s[2])
+    let ans = l - d
+    let text = f"A positive whole number leaves remainder {s[0] - d} when divided by {s[0]}, remainder {s[1] - d} when divided by {s[1]}, and remainder {s[2] - d} when divided by {s[2]}. What is the smallest such number?"
+    return make(r, "almost", text, ans, f"Each remainder is {d} short of the divisor, so the number plus {d} is a multiple of all three: lcm({s[0]},{s[1]},{s[2]}) = {l}. Smallest: {l} {MINUS} {d} = {ans}.",
+        [l, l + d, s[0] * s[1] * s[2] - d, l - d + s[0], 2 * l - d])
+
+fn alternating_squares(mut r):
+    let n = 2 * net.next_between(r, 10, 40) + 1
+    let ans = n * (n + 1) // 2
+    let text = f"Find the value of 1² {MINUS} 2² + 3² {MINUS} 4² + {DOTS} {MINUS} {n - 1}² + {n}², where the signs keep alternating."
+    return make(r, "altsq", text, ans, f"Group it as 1 + (3² {MINUS} 2²) + (5² {MINUS} 4²) + {DOTS}. Each pair is the sum of its two numbers (a² {MINUS} b² = (a+b)(a{MINUS}b)), so the total is 1 + 2 + 3 + {DOTS} + {n} = {n}{TIMES}{n + 1}/2 = {ans}.",
+        [n * n, n * (n - 1) // 2, (n + 1) * (n + 1) // 2, n * (n + 1) // 2 - n, n * (n + 1)])
+
+fn reciprocal_cubes(mut r):
+    let s = net.next_between(r, 3, 10)
+    let ans = s * s * s - 3 * s
+    let text = f"A real number x satisfies x + 1/x = {s}. What is the value of x³ + 1/x³?"
+    return make(r, "reciprocal", text, ans, f"Cube both sides: x³ + 1/x³ + 3(x + 1/x) = {s}³, so x³ + 1/x³ = {s * s * s} {MINUS} {3 * s} = {ans}.",
+        [s * s * s, s * s - 2, s * s * s - s, s * s * s + 3 * s, s * s - 3])
+
+fn square_multiples(mut r):
+    let ks = [12, 18, 20, 24, 28, 45, 48, 50, 72, 75, 98]
+    let k = ks[net.next_below(r, len(ks))]
+    let lo = net.next_between(r, 10, 41)
+    let hi = lo + net.next_between(r, 60, 151)
+    let a = lo * lo
+    let b = hi * hi
+    let mut need = 1
+    let mut rest = k
+    let mut p = 2
+    while p <= rest:
+        let mut e = 0
+        while rest % p == 0:
+            rest = rest // p
+            e += 1
+        for i in 0..(e + 1) // 2:
+            need *= p
+        p += 1
+    let mut ans = 0
+    for m in lo..hi + 1:
+        if m % need == 0:
+            ans += 1
+    let text = f"How many perfect squares between {n0(a)} and {n0(b)} (both included) are multiples of {k}?"
+    return make(r, "sqmult", text, ans, f"m² is a multiple of {k} exactly when m is a multiple of {need} (each prime needs half its exponent, rounded up). Count the multiples of {need} from {lo} to {hi}: {ans}.",
+        [(hi - lo + 1) // k, (hi - lo + 1) // need + 1, (hi - lo) // need, (hi - lo + 1) // (need * need), ans + 2])
+
+# ===== hard =====
+fn vieta_three(mut r):
+    let x0 = net.next_between(r, -5, 8)
+    let x1 = net.next_between(r, -5, 8)
+    let x2 = net.next_between(r, -5, 8)
+    if x0 == 0 or x1 == 0 or x2 == 0 or x0 == x1 or x0 == x2 or x1 == x2:
+        return None
+    let e1 = x0 + x1 + x2
+    let e2 = x0 * x1 + x0 * x2 + x1 * x2
+    let e3 = x0 * x1 * x2
+    let ans = e1 * e1 * e1 - 3 * e1 * e2 + 3 * e3
+    let text = f"The three roots of {cubic(-e1, e2, -e3)} are a, b and c. Find a³ + b³ + c³ without finding the roots."
+    return make(r, "vieta3", text, ans, f"a+b+c = {e1}, ab+bc+ca = {e2}, abc = {e3}. The identity a³+b³+c³ = e1³ {MINUS} 3e1e2 + 3e3 gives {ans}.",
+        [e1 * e1 * e1, e1 * e1 * e1 - 3 * e1 * e2, e1 * e1 * e1 - 3 * e1 * e2 - 3 * e3, e1 * e1 - 2 * e2, e1 * e1 * e1 + 3 * e3])
+
+fn coprime_count(mut r):
+    let pool = [2, 3, 5, 7, 11]
+    let mut ps = by_random_keys(r, pool)[0..3]
+    ps.sort()
+    let a = ps[0]
+    let b = ps[1]
+    let c = ps[2]
+    let m = net.next_between(r, 300, 1000)
+    let ans = m - m // a - m // b - m // c + m // (a * b) + m // (a * c) + m // (b * c) - m // (a * b * c)
+    let text = f"How many whole numbers from 1 to {m} are divisible by none of {a}, {b} and {c}?"
+    return make(r, "coprime", text, ans, f"Inclusion-exclusion: {m} {MINUS} ({m // a} + {m // b} + {m // c}) + ({m // (a * b)} + {m // (a * c)} + {m // (b * c)}) {MINUS} {m // (a * b * c)} = {ans}.",
+        [m - m // a - m // b - m // c, m - m // a - m // b - m // c + m // (a * b) + m // (a * c) + m // (b * c), round_even(m * (a - 1.0) * (b - 1) * (c - 1) / (a * b * c)) + 1, ans + 1, ans - 2])
+
+fn derangements(mut r):
+    let n = net.next_between(r, 5, 9)
+    let mut d = [1, 0]
+    for i in 2..n + 1:
+        d.push((i - 1) * (d[i - 1] + d[i - 2]))
+    let mut f = 1
+    for i in 2..n + 1:
+        f *= i
+    let text = f"{n} friends each bring one gift to a swap. All {n} gifts are put in a bag and handed out again, one to each friend. In how many ways can the gifts be handed out so that nobody receives their own gift?"
+    return make(r, "derange", text, d[n], f"Count with D(n) = (n{MINUS}1)(D(n{MINUS}1) + D(n{MINUS}2)): 0, 1, 2, 9, 44, 265, 1854, 14833. So D({n}) = {d[n]}.",
+        [f - 1, d[n - 1] * n, f - (f // n), d[n] + n, f // n * (n - 2)])
+
+fn divisor_pairs_lcm(mut r):
+    let a = net.next_between(r, 1, 5)
+    let b = net.next_between(r, 1, 4)
+    let c = net.next_between(r, 0, 2)
+    let mut n = ipow(2, a) * ipow(3, b)
+    if c == 1:
+        n *= 5
+    let ans = (2 * a + 1) * (2 * b + 1) * (3 if c == 1 else 1)
+    let dn = (a + 1) * (b + 1) * (2 if c == 1 else 1)
+    let text = f"How many ordered pairs (x, y) of positive whole numbers have least common multiple exactly {n}?"
+    return make(r, "lcmpairs", text, ans, f"For each prime, the larger exponent of x and y must equal the one in {n} (exponent e): that is 2e+1 choices. Multiply: {ans}.",
+        [(ans + 1) // 2, dn, dn * dn // 2, ans + 2, ans - 2])
+
+fn divisors_of(n: int) -> int:
+    let mut total = 1
+    let mut rest = n
+    let mut p = 2
+    while p <= rest:
+        let mut e = 0
+        while rest % p == 0:
+            rest = rest // p
+            e += 1
+        total *= e + 1
+        p += 1
+    return total
+
+fn reciprocal_pairs(mut r):
+    let ns = [6, 10, 12, 14, 15, 18, 20, 24, 30]
+    let n = ns[net.next_below(r, len(ns))]
+    let ans = divisors_of(n * n)
+    let dn = divisors_of(n)
+    let text = f"How many ordered pairs (x, y) of positive whole numbers satisfy 1/x + 1/y = 1/{n}?"
+    return make(r, "recip", text, ans, f"Rewrite as (x{MINUS}{n})(y{MINUS}{n}) = {n}² = {n * n}. Each divisor of {n * n} gives one ordered pair, and {n * n} has {ans} divisors.",
+        [dn, (ans + 1) // 2, 2 * n, n, ans + 2, ans - 2])
+
+fn largest_prime_factor(v: int) -> int:
+    let mut best = 1
+    let mut n = v
+    let mut p = 2
+    while p * p <= n:
+        while n % p == 0:
+            best = p
+            n = n // p
+        p += 1
+    return n if n > 1 else best
+
+fn sophie_germain(mut r):
+    let n = net.next_between(r, 5, 20)
+    let f1 = n * n + 2 * n + 2
+    let f2 = n * n - 2 * n + 2
+    let v = n * n * n * n + 4
+    let ans = max(largest_prime_factor(f1), largest_prime_factor(f2))
+    let text = f"What is the largest prime factor of {n}{sup(4)} + 4 = {n0(v)}?"
+    return make(r, "germain", text, ans, f"n⁴ + 4 = (n² + 2n + 2)(n² {MINUS} 2n + 2) = {f1} {TIMES} {f2}. The largest prime among their factors is {ans}.",
+        [f1, f2, v, n * n + 2, largest_prime_factor(min(f1, f2)), ans + 2])
+
+fn gcd_powers(mut r):
+    let gs = [4, 5, 6, 7, 8, 9, 10, 12]
+    let g = gs[net.next_below(r, len(gs))]
+    let u = net.next_between(r, 2, 6)
+    let v = net.next_between(r, 2, 6)
+    if u == v or gcd(u, v) != 1 or g * u > 60 or g * v > 60:
+        return None
+    let a = g * u
+    let b = g * v
+    let ans = ipow(2, g) - 1
+    let text = f"What is the greatest common divisor of 2{sup(a)} {MINUS} 1 and 2{sup(b)} {MINUS} 1?"
+    return make(r, "gcdpow", text, ans, f"gcd(2^a {MINUS} 1, 2^b {MINUS} 1) = 2^gcd(a,b) {MINUS} 1. Here gcd({a}, {b}) = {g}, so the answer is 2{sup(g)} {MINUS} 1 = {ans}.",
+        [ipow(2, g), ipow(2, g) + 1, g, ipow(2, abs(a - b)) - 1, ipow(2, g - 1) - 1])
+
+fn factorial_remainder(mut r):
+    let ms = [12, 15, 20, 24, 30, 36]
+    let m = ms[net.next_below(r, len(ms))]
+    let n = net.next_between(r, 30, 101)
+    let mut total = 0
+    let mut f = 1
+    let mut k = 1
+    while k <= n:
+        f = f * k % m
+        if f == 0:
+            break
+        total = (total + f) % m
+        k += 1
+    let ans = total % m
+    let text = f"What is the remainder when 1! + 2! + 3! + {DOTS} + {n}! is divided by {m}?"
+    return make(r, "factsum", text, ans, f"From {k}! on, every factorial is a multiple of {m}, so only 1! to {k - 1}! matter. Their sum leaves remainder {ans}.",
+        [(ans + 1) % m, (ans + m - 1) % m, 0, m - 1, (ans * 2) % m, (ans + 3) % m])
+
+fn polygon_crossings(mut r):
+    let n = net.next_between(r, 7, 16)
+    let ans = choose(n, 4)
+    let text = f"A convex polygon has {n} sides. All of its diagonals are drawn, and no three diagonals meet at one point. How many points inside the polygon lie on two diagonals?"
+    return make(r, "crossings", text, ans, f"Every crossing point comes from exactly one set of four vertices (the four ends of the two crossing diagonals): C({n}, 4) = {ans}.",
+        [n * (n - 3) // 2, choose(n, 3), choose(n, 2), ans + n, choose(n, 4) - choose(n, 3) + n])
+
+fn bounded_ways(boxes: int, total: int, cap: int) -> int:
+    let mut c = 0
+    for j in 0..boxes + 1:
+        let left = total - j * (cap + 1)
+        if left < 0:
+            break
+        c += (1 if j % 2 == 0 else -1) * choose(boxes, j) * choose(left + boxes - 1, boxes - 1)
+    return c
+
+fn bounded_stars(mut r):
+    let cap = net.next_between(r, 4, 7)
+    let total = net.next_between(r, 11, 18)
+    if total > 4 * cap:
+        return None
+    let ans = bounded_ways(4, total, cap)
+    let text = f"{total} identical marbles are put into 4 different boxes. A box may be empty but no box may hold more than {cap} marbles. In how many ways can this be done?"
+    return make(r, "boundstars", text, ans, f"Without the limit: C({total + 3}, 3) = {choose(total + 3, 3)}. Subtract the ways where some box has {cap + 1} or more, add back those where two do, and so on (inclusion-exclusion): {ans}.",
+        [choose(total + 3, 3), choose(total + 3, 3) - 4 * choose(total - (cap + 1) + 3, 3), bounded_ways(4, total, cap + 1), bounded_ways(4, total - 1, cap), ans + 4])
+
+fn last_three_digits(mut r):
+    let bases = [3, 7, 9, 11, 13, 17, 19, 21, 23, 27, 29]
+    let a = bases[net.next_below(r, len(bases))]
+    let n = net.next_between(r, 500, 3001)
+    let ans = pow_mod(a, n % 100, 1000)
+    let text = f"What is the remainder when {a}{sup(n)} is divided by 1000?"
+    return make(r, "last3", text, ans, f"The powers of {a} repeat modulo 1000 with a period that divides 100, so only {n} mod 100 = {n % 100} matters: {a}{sup(n % 100)} leaves {pad(ans, 3)}.",
+        [pow_mod(a, n % 50, 1000), pow_mod(a, n % 20, 1000), pow_mod(a, n % 10, 1000), pow_mod(a, n % 100 + 1, 1000), pow_mod(a, n % 25, 1000)], "three", 1000)
+
+fn ap_triples(mut r):
+    let n = net.next_between(r, 20, 41)
+    let ans = (n - 1) * (n - 1) // 4
+    let text = f"How many sets of three different numbers taken from 1, 2, 3, {DOTS}, {n} can be put in order to form an arithmetic progression (equal steps)?"
+    return make(r, "aptriples", text, ans, f"The first and last numbers must have the same parity; each such pair fixes the middle. Count the pairs: floor(({n}{MINUS}1)²/4) = {ans}.",
+        [choose(n, 2) // 2, n * (n - 2) // 4, (n - 1) * (n - 1) // 2, ans + n // 2, ans - n // 2, n * n // 4])
+
+fn sum_k_fact(mut r):
+    let n = net.next_between(r, 6, 13)
+    let mut f = 1
+    for i in 2..n + 2:
+        f *= i
+    let ans = f - 1
+    let nf = f // (n + 1)
+    let text = f"Find the value of 1{TIMES}1! + 2{TIMES}2! + 3{TIMES}3! + {DOTS} + {n}{TIMES}{n}!."
+    return make(r, "kfact", text, ans, f"k{TIMES}k! = (k+1)! {MINUS} k!, so the sum telescopes to ({n}+1)! {MINUS} 1 = {n0(ans)}.",
+        [f, nf - 1, n * nf, f - nf, f - 2])
+
+fn lattice_paths(mut r):
+    let a = net.next_between(r, 5, 9)
+    let b = net.next_between(r, 4, 7)
+    let x = net.next_between(r, 1, a)
+    let y = net.next_between(r, 1, b)
+    let all = choose(a + b, a)
+    let through = choose(x + y, x) * choose(a + b - x - y, a - x)
+    let ans = all - through
+    let sx = "step" if x == 1 else "steps"
+    let sy = "step" if y == 1 else "steps"
+    let text = (f"A path runs along the lines of a grid, {a} squares wide and {b} squares high, from the bottom-left corner to the top-right corner, moving only one step right or one step up each time. " +
+        f"The corner point {x} {sx} right and {y} {sy} up from the start is blocked. How many paths avoid it?")
+    return make(r, "lattice", text, ans, f"All paths: C({a + b}, {a}) = {all}. Paths through the blocked point: C({x + y}, {x}) {TIMES} C({a + b - x - y}, {a - x}) = {through}. Difference: {ans}.",
+        [all, through, all - choose(x + y, x), all - choose(x + y, x) * choose(a + b - x - y, b - y) * 2, ans + choose(x + y, x), choose(a + b - 1, a)])
+
+fn digit_sum_count(mut r):
+    let s = net.next_between(r, 9, 25)
+    let mut ans = 0
+    for a in 1..10:
+        for b in 0..10:
+            for c in 0..10:
+                let d = s - a - b - c
+                if d >= 0 and d <= 9:
+                    ans += 1
+    let text = f"How many four-digit numbers (1000 to 9999) have digits that add up to {s}?"
+    return make(r, "digitcount", text, ans, f"Stars and bars with every digit at most 9 (first digit at least 1), then remove the over-limit cases by inclusion-exclusion: {ans}.",
+        [choose(s - 1 + 3, 3), choose(s + 3, 3) - 4 * choose(s - 10 + 3, 3), ans + 10, ans - 10, choose(s - 1 + 3, 3) - 4 * choose(s - 10 + 3, 3)])
+
+fn geo(p: int, e: int) -> int:
+    let mut t = 0
+    let mut pw = 1
+    for i in 0..e + 1:
+        t += pw
+        pw *= p
+    return t
+
+fn sigma_divisors(mut r):
+    let a = net.next_between(r, 2, 6)
+    let b = net.next_between(r, 1, 4)
+    let c = net.next_between(r, 1, 3)
+    let d = net.next_between(r, 0, 2)
+    let mut n = ipow(2, a) * ipow(3, b) * ipow(5, c)
+    if d == 1:
+        n *= 7
+    let ans = geo(2, a) * geo(3, b) * geo(5, c) * (8 if d == 1 else 1)
+    let text = f"What is the sum of all the positive whole numbers that divide {n0(n)}?"
+    let seven = "(1+7)" if d == 1 else ""
+    return make(r, "sigma", text, ans, f"Split {n0(n)} into prime powers; the sum of divisors multiplies: (1+2+{DOTS})(1+3+{DOTS})(1+5+{DOTS}){seven} = {n0(ans)}.",
+        [n, ans - n, ans + n, ans - 1, geo(2, a) + geo(3, b) + geo(5, c) + (8 if d == 1 else 0)])
+
+# ===== the day =====
+let FAMILIES = [
+    [round_trip, tank_pumps, up_down, age_then, league_games, units_digit, trailing_zeros, clock_angle],
+    [vieta_cubes, divisor_count, reciprocal_cubes, digit_sum, alternating_squares, neither_nor, last_two_digits, candy_ways,
+        telescope_product, almost_multiple, square_multiples],
+    [coprime_count, derangements, divisor_pairs_lcm, reciprocal_pairs, sophie_germain, gcd_powers, factorial_remainder,
+        polygon_crossings, bounded_stars, last_three_digits, ap_triples, vieta_three, sum_k_fact, lattice_paths,
+        digit_sum_count, sigma_divisors]]
+
+fn seed_for(year: int, month: int, day: int, salt: int) -> int:
+    return year * 10000 + month * 100 + day + salt * 1000003
+
+# the puzzles of a seed as (level, family, question, answers, right answer, explanation)
+fn build(seed: int, extra_hard: bool):
+    let counts = [EASY, MEDIUM, HARD, EXTRA if extra_hard else 0]
+    let mut all = []
+    for level in 0..4:
+        if counts[level] == 0:
+            continue
+        let mut r = net.new_random(seed * 3 + level if level < 3 else seed * 7 + 31)
+        let fam = FAMILIES[min(level, 2)]
+        let start = net.next_below(r, len(fam))
+        let mut seen = {}
+        let mut made = 0
+        let mut guard = 0
+        while made < counts[level] and guard < counts[level] * 60:
+            guard += 1
+            let make_one = fam[(start + made) % len(fam)]
+            let one = make_one(r)
+            if one == None:
+                continue
+            if one[1] in seen:
+                continue
+            seen[one[1]] = true
+            all.push((level, one[0], one[1], one[2], one[3], one[4]))
+            made += 1
+    return all
+
+# the day's puzzles (salt 0 is the first set of the day)
+fn generate(year: int, month: int, day: int, salt: int = 0):
+    return build(seed_for(year, month, day, salt), year >= EXTRA_FROM_YEAR)
+
+fn count_for(year: int) -> int:
+    return EASY + MEDIUM + HARD + (EXTRA if year >= EXTRA_FROM_YEAR else 0)
+
+# practice: 0 Spark (easy), 1 Surge (medium), 2 Inferno (hard), 3 Mixer (all levels); never two alike, up to 1000
+fn practice(mode: int, seed: int, cap: int = 1000):
+    let mut r = net.new_random(seed)
+    let mut all = []
+    let mut seen = {}
+    let mut guard = 0
+    while len(all) < cap and guard < cap * 40:
+        guard += 1
+        let level = mode if mode < 3 else net.next_below(r, 3)
+        let fam = FAMILIES[level]
+        let make_one = fam[net.next_below(r, len(fam))]
+        let one = make_one(r)
+        if one == None:
+            continue
+        if one[1] in seen:
+            continue
+        seen[one[1]] = true
+        all.push((level, one[0], one[1], one[2], one[3], one[4]))
+    return all

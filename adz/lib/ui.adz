@@ -1,0 +1,208 @@
+# ui - screens in the React style. A component is a function that returns elements; `state` keeps values between draws.
+# The same program draws through a "host": a desktop window today (ui/desktop.adz).
+#
+#   use "lib/ui.adz" as ui
+#
+#   fn app():
+#       let count = ui.state(0)
+#       return ui.column([ui.title(f"Count: {count.get()}"), ui.button("Add", || count.set(count.get() + 1))])
+#
+#   ui.run(app, title="Counter")
+#
+# As in React, call `state` in the same order on every draw, or give it a key of its own.
+use "ui/desktop.adz" as desktop
+
+let mut store = {"state": {}, "next": 0, "handlers": []}
+
+struct State:
+    key: str
+
+impl State:
+    fn get(self):
+        return store["state"][self.key]
+
+    fn set(self, value):
+        store["state"][self.key] = value
+
+fn state(initial, key: str = ""):
+    let mut name = key
+    if name == "":
+        name = "#" + str(store["next"])
+        store["next"] += 1
+    if name not in store["state"]:
+        store["state"][name] = initial
+    return State(name)
+
+# ----- elements -----
+fn el(tag: str, children = [], style: str = "", on = {}, attrs = {}):
+    return {"tag": tag, "children": children, "style": style, "on": on, "attrs": attrs}
+
+fn column(children, style: str = ""):
+    return el("div", children, "column " + style)
+
+fn row(children, style: str = ""):
+    return el("div", children, "row " + style)
+
+fn card(children, style: str = ""):
+    return el("div", children, "card column " + style)
+
+fn title(value):
+    return el("h1", [str(value)])
+
+fn heading(value):
+    return el("h2", [str(value)])
+
+fn text(value, style: str = ""):
+    return el("p", [str(value)], style)
+
+fn button(label: str, on_press, style: str = "", disabled: bool = false, hint: str = ""):
+    let mut attrs = {"type": "button"}
+    if disabled:
+        attrs["disabled"] = "disabled"
+    if hint != "":
+        attrs["title"] = hint
+        attrs["aria-label"] = hint
+    return el("button", [label], style, {"press": on_press}, attrs)
+
+# on_change gets the text after every edit, on_submit when Enter is pressed
+fn input(value: str, on_change, on_submit = None, placeholder: str = "", name: str = "input"):
+    let mut on = {"change": on_change}
+    if on_submit != None:
+        on["submit"] = on_submit
+    return el("input", [], "", on, {"value": value, "placeholder": placeholder, "aria-label": name, "id": name})
+
+fn checkbox(label: str, checked: bool, on_toggle):
+    let mut attrs = {"type": "checkbox", "aria-label": label}
+    if checked:
+        attrs["checked"] = "checked"
+    return el("label", [el("input", [], "", {"press": on_toggle}, attrs), el("span", [label])], "row check")
+
+# calls on_tick every `seconds` while it is part of the screen
+# a place on the screen where the window shows a real web page (desktop only): it only opens the hosts in `allow`
+fn pane(url: str, allow = [], style: str = "grow", id: str = "main"):
+    return el("div", [], "pane " + style, {}, {"data-pane": id, "data-url": url, "data-allow": allow.join(";")})
+
+fn pane_do(what: str, id: str = "main"):
+    desktop.pane_do(what, id)
+
+fn pane_info(id: str = "main"):
+    return desktop.pane_info(id)
+
+fn pane_script(id: str, code: str, on_result):
+    desktop.pane_script(id, code, on_result)
+
+fn go(url: str, id: str = "main"):
+    desktop.go(url, id)
+
+fn timer(seconds, on_tick, name: str = "timer"):
+    return el("i", [], "timer", {"tick": on_tick}, {"data-every": str(int(seconds * 1000)), "id": name})
+
+# a stylesheet of the app's own, on top of the library's
+fn style(css: str):
+    return el("style", [css])
+
+# kept between runs: files on the desktop, the browser's storage on the web
+fn save(app: str, key: str, text: str):
+    desktop.save(app, key, text)
+
+fn load(app: str, key: str) -> str:
+    return desktop.load(app, key)
+
+fn chime():
+    desktop.chime()
+
+# ----- drawing -----
+fn escape(value: str) -> str:
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+fn draw(node, mut out):
+    if type_of(node) == "str":
+        out.push(escape(node))
+        return
+    if type_of(node) == "list":
+        for child in node:
+            draw(child, out)
+        return
+    if node == None:
+        return
+    let tag = node["tag"]
+    out.push("<" + tag)
+    if node["style"] != "":
+        out.push(" class=\"" + escape(node["style"].trim()) + "\"")
+    for (name, value) in node["attrs"]:
+        out.push(" " + name + "=\"" + escape(value) + "\"")
+    for (kind, handler) in node["on"]:
+        out.push(" data-" + kind + "=\"" + str(len(store["handlers"])) + "\"")
+        store["handlers"].push(handler)
+    out.push(">")
+    if tag == "style":
+        out.push(node["children"][0])
+        out.push("</style>")
+    elif tag != "input":
+        for child in node["children"]:
+            draw(child, out)
+        out.push("</" + tag + ">")
+
+# draws the app and returns its HTML
+fn render(app) -> str:
+    store["next"] = 0
+    store["handlers"] = []
+    let mut out = []
+    draw(app(), out)
+    return out.join("")
+
+# an event from the host: "handler|kind|value"
+fn event(app, message: str) -> str:
+    let parts = message.split("|")
+    if parts[1] == "pane":
+        desktop.set_pane(parts[2..len(parts)].join("|"))
+    elif parts[1] != "ready":
+        let handler = store["handlers"][int(parts[0])]
+        if parts[1] == "change" or parts[1] == "submit":
+            handler(parts[2..len(parts)].join("|"))
+        else:
+            handler()
+    return render(app)
+
+# ----- the page every host shows -----
+fn page() -> str:
+    let css = (":root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--ink:#14161a;--muted:#555c66;--line:#d5d9df;--accent:#1f5fd0;--on-accent:#fff}" +
+        "@media(prefers-color-scheme:dark){:root{--bg:#14161a;--card:#1e2127;--ink:#eef0f3;--muted:#a7aeb8;--line:#363b44;--accent:#7aa7ff;--on-accent:#0b1220}}" +
+        "*{box-sizing:border-box}body{margin:0;padding:1rem;background:var(--bg);color:var(--ink);font:1rem/1.4 'Segoe UI',system-ui,'Nirmala UI',sans-serif}" +
+        ".column{display:flex;flex-direction:column;gap:.5rem}.row{display:flex;flex-direction:row;gap:.5rem;align-items:center;flex-wrap:wrap}" +
+        ".card{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1rem}" +
+        "h1{font-size:1.5rem;margin:0}h2{font-size:1.1rem;margin:0}p{margin:0;overflow-wrap:anywhere}.muted{color:var(--muted)}.big{font-size:3rem;font-variant-numeric:tabular-nums}" +
+        ".center{align-items:center;justify-content:center;text-align:center}.grow{flex:1}" +
+        "button{min-height:2.25rem;min-width:2.25rem;padding:.25rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:var(--card);color:var(--ink);font:inherit;cursor:pointer}" +
+        "button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}button:disabled{opacity:.5;cursor:default}" +
+        "input:not([type=checkbox]){min-height:2.25rem;padding:.25rem .5rem;border:1px solid var(--line);border-radius:.5rem;background:var(--card);color:var(--ink);font:inherit;flex:1;min-width:0}" +
+        "input[type=checkbox]{width:1.25rem;height:1.25rem;accent-color:var(--accent)}.check{min-height:2.25rem;cursor:pointer}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}i.timer{display:none}")
+    # The script only passes events to Adz and updates the page to match what Adz drew, keeping focus and typing.
+    let script = ("const web=window.chrome&&window.chrome.webview;" +
+        "const send=(i,k,v)=>{const m=i+'|'+k+'|'+(v||'');web?web.postMessage(m):window.adzSend(m)};" +
+        "const timers=new Map();" +
+        "function patch(old,neu){if(old.nodeType!==neu.nodeType||old.nodeName!==neu.nodeName){old.replaceWith(neu);return}" +
+        "if(old.nodeType===3){if(old.data!==neu.data)old.data=neu.data;return}" +
+        "for(const a of [...old.attributes])if(!neu.hasAttribute(a.name))old.removeAttribute(a.name);" +
+        "for(const a of neu.attributes)if(old.getAttribute(a.name)!==a.value)old.setAttribute(a.name,a.value);" +
+        "if(old.nodeName==='INPUT'){const v=neu.getAttribute('value')||'';if(old.value!==v&&(old!==document.activeElement||v===''))old.value=v;old.checked=neu.hasAttribute('checked')}" +
+        "const o=[...old.childNodes],n=[...neu.childNodes];n.forEach((c,i)=>i<o.length?patch(o[i],c):old.appendChild(c));o.slice(n.length).forEach(c=>c.remove())}" +
+        "let lastPane=new Map();function sync(){const now=new Set();for(const p of document.querySelectorAll('[data-pane]')){const r=p.getBoundingClientRect(),d=window.devicePixelRatio||1,id=p.dataset.pane;now.add(id);" +
+        "const m=[id,p.dataset.allow||'',Math.round(r.left*d),Math.round(r.top*d),Math.round(r.width*d),Math.round(r.height*d),p.dataset.url||''].join(',');" +
+        "if(lastPane.get(id)!==m){lastPane.set(id,m);send(0,'pane',m)}}" +
+        "for(const id of [...lastPane.keys()])if(!now.has(id)){lastPane.delete(id);send(0,'pane','gone,'+id)}}window.addEventListener('resize',sync);" +
+        "window.adzRender=html=>{const next=document.createElement('main');next.className='column';next.innerHTML=html;patch(document.querySelector('main'),next);" +
+        "const seen=new Set();for(const t of document.querySelectorAll('[data-every]')){const key=t.id+'/'+t.dataset.every;seen.add(key);" +
+        "if(!timers.has(key))timers.set(key,setInterval(()=>{const now=document.getElementById(t.id);if(now)send(now.dataset.tick,'tick')},+t.dataset.every))}" +
+        "for(const [k,h] of timers)if(!seen.has(k)){clearInterval(h);timers.delete(k)}sync()};" +
+        "document.addEventListener('click',e=>{const t=e.target.closest('[data-press]');if(t)send(t.dataset.press,'press')});" +
+        "document.addEventListener('keydown',e=>{const k=(e.ctrlKey?'Ctrl+':'')+(e.key.length===1?e.key.toLowerCase():e.key);const t=[...document.querySelectorAll('[data-hotkey]')].find(x=>x.dataset.hotkey===k);if(t&&!t.disabled){e.preventDefault();t.click()}});" +
+        "document.addEventListener('input',e=>{const t=e.target.dataset.change;if(t!==undefined)send(t,'change',e.target.value)});" +
+        "document.addEventListener('keydown',e=>{const t=e.target.dataset.submit;if(e.key==='Enter'&&t!==undefined)send(t,'submit',e.target.value)});" +
+        "if(web)web.addEventListener('message',e=>window.adzRender(e.data));send(0,'ready')")
+    return ("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>" + css +
+        "</style></head><body><main class=\"column\"></main><script>" + script + "</script></body></html>")
+
+# opens the app's window and returns when it is closed
+fn run(app, title: str = "Adz app", width: int = 480, height: int = 640):
+    desktop.run(title, width, height, page(), |message| event(app, message))

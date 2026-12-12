@@ -1,0 +1,461 @@
+# Math Puzzle, written in Adz: a daily quiz of word problems with four answers and "None of these".
+# One file for the Windows app, the web page and the phone. Build with adz\build.ps1.
+# The puzzles are made by math_gen.adz, a port of the C# generator: the same date gives the same puzzles.
+use "lib/ui.adz" as ui
+use "math_style.adz" as look
+use "math_gen.adz" as gen
+use json
+use time
+use math
+
+let APP = "Math Puzzle"
+let FILE = "math.json"
+
+let TEXT = {
+    "today": "Today's quiz", "start": "Start today's quiz", "resume": "Resume today's quiz", "see": "See today's result",
+    "practice": "Practice modes (3 minutes)", "test": "Test attempt (not recorded)", "history": "Past quizzes",
+    "confirm": "Confirm", "skip": "Skip", "next": "Next", "results": "See results", "leave": "Leave", "back": "Back",
+    "pick": "Pick an answer, then confirm it. Nothing is scored until you confirm.",
+    "correct": "Correct. ", "wrong": "Not quite. ", "skipped": "Skipped. ", "score": "Score",
+    "passed": "Passed", "failed": "Failed", "tomorrow": "Come back tomorrow for the next quiz.",
+    "testNote": "Test attempt: not recorded.", "practiceNote": "Practice: counts for your rating.",
+    "noGames": "no games yet", "rating": "Daily rating: ", "privacy": "Scores stay on this device."}
+let MODES = ["Spark", "Surge", "Inferno", "Mixer"]
+let BLURBS = ["Easy puzzles, one after another.", "Medium puzzles that bite back.", "Hard puzzles, no mercy.", "Every level shuffled together."]
+let LEVELS = ["Easy", "Medium", "Hard", "Extra hard"]
+let RANKS = ["Rookie", "Bronze", "Silver", "Gold", "Platinum", "Diamond", "Legend"]
+let RANK_FLOOR = [0.0, 10.0, 100.0, 1000.0, 1000000.0, 1000000000.0, 1000000000000.0]
+let SUFFIX = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc"]
+let LETTERS = ["A", "B", "C", "D", "E"]
+
+# score, as in the PC app
+let GAIN = [1.01, 2.02, 2.525, 3.03]
+let PENALTY = [1.0, 2.0, 2.5, 3.0]
+let LIMIT = [60, 90, 120, 180]
+let OVER_COST = [1.0, 2.0, 1000.0, 10000.0]
+let PASS = 100.0
+let LOWEST = -25000000.0
+let PRACTICE_SECONDS = 180
+
+# ----- what is kept -----
+fn load_state():
+    let mut state = {"daily": {}, "games": []}
+    let text = ui.load(APP, FILE)
+    if text != "":
+        match json.parse(text):
+            Ok(saved) if type_of(saved) == "dict":
+                for (key, value) in saved:
+                    state[key] = value
+            _ => print("saved data unreadable, starting fresh")
+    let mut kept = {}
+    for (day, saved) in state["daily"]:
+        if len(saved["set"]) > 0 and len(saved["set"][0]) == 6:
+            kept[day] = saved
+    state["daily"] = kept
+    return state
+
+let mut state = load_state()
+let mut game = None
+let mut notice = ""
+
+fn save():
+    ui.save(APP, FILE, json.stringify(state))
+
+# ----- days -----
+fn day_key(moment) -> str:
+    let d = time.local(moment)
+    return f"{d['year']:04}{d['month']:02}{d['day']:02}"
+
+fn today() -> str:
+    return day_key(time.now())
+
+fn long_date(key: str) -> str:
+    return key[0..4] + "-" + key[4..6] + "-" + key[6..8]
+
+# ----- numbers -----
+fn raised(base: float, power: int) -> float:
+    let v = base ** power
+    return min(v, 1e300)
+
+fn format(value) -> str:
+    let a = abs(value)
+    let sign = "" if round(a * 100) == 0 else ("−" if value < 0 else "")
+    if a < 1000:
+        return sign + f"{a:.2f}".replace(".00", "")
+    let mut m = float(a)
+    let mut g = 0
+    while m >= 1000 and g < len(SUFFIX) - 1:
+        m = m / 1000
+        g += 1
+    return sign + f"{m:.2f}" + SUFFIX[g]
+
+let RATING_FLOOR = [0.0, 1.0, 5.0, 25.0, 100.0, 1000.0, 10000.0]
+
+fn rank_index(score: float, is_rating: bool = false) -> int:
+    let floors = RATING_FLOOR if is_rating else RANK_FLOOR
+    let mut r = 0
+    while r + 1 < len(floors) and score >= floors[r + 1] - 0.000000001:
+        r += 1
+    return r
+
+fn rank_of(score: float, is_rating: bool = false) -> str:
+    return RANKS[rank_index(score, is_rating)]
+
+# "Silver · 858 to Gold"
+fn rank_line(score: float, is_rating: bool = false) -> str:
+    let floors = RATING_FLOOR if is_rating else RANK_FLOOR
+    let r = rank_index(score, is_rating)
+    if r == len(floors) - 1:
+        return RANKS[r] + " · the top rank"
+    return f"{RANKS[r]} · {format(floors[r + 1] - score)} to {RANKS[r + 1]}"
+
+# the score of the answers so far: right answers in a row are worth more, and time left over counts
+fn tally(set, result, seconds) -> float:
+    let mut score = 0.0
+    let mut right = 0
+    let mut wrong = 0
+    for i in 0..len(result):
+        if result[i] < 0:
+            continue
+        let level = set[i][0]
+        let over = max(0, seconds[i] - LIMIT[level])
+        let saved = max(0, LIMIT[level] - seconds[i])
+        if result[i] == 1:
+            score += raised(GAIN[level], right + 1) + raised(float(saved), right + 1)
+            right += 1
+            wrong = 0
+        else:
+            score -= raised(PENALTY[level], wrong + 1)
+            wrong += 1
+            right = 0
+        score -= OVER_COST[level] * over
+        if score < LOWEST:
+            score = LOWEST
+    return score
+
+# ----- puzzles -----
+# a set entry is (level, family, question, answers, right answer, explanation)
+fn puzzle(entry):
+    return (entry[1], entry[2], entry[3], entry[4], entry[5])
+
+fn year_of(day: str) -> int:
+    return int(day[0..4])
+
+fn set_of(day: str):
+    return gen.generate(year_of(day), int(day[4..6]), int(day[6..8]))
+
+fn seed_now() -> int:
+    return int(time.now() * 1000) % 2147483647
+
+# ----- the game -----
+fn begin(kind: str, set, extra = {}):
+    let mut g = {"kind": kind, "set": set, "result": set.map(|p| -1), "seconds": set.map(|p| 0.0), "idx": 0,
+        "start": time.now(), "revealed": false, "finished": false, "chosen": -1, "day": "", "ends": 0.0}
+    for (key, value) in extra:
+        g[key] = value
+    game = g
+
+fn keep():
+    if game["kind"] == "daily":
+        state["daily"][game["day"]] = {"set": game["set"], "result": game["result"], "seconds": game["seconds"], "idx": game["idx"], "start": game["start"]}
+        save()
+
+fn start_daily(day: str):
+    notice = ""
+    let saved = state["daily"].get(day)
+    match saved:
+        Some(d):
+            begin("daily", d["set"], {"day": day})
+            game["result"] = d["result"]
+            game["seconds"] = d["seconds"]
+            game["start"] = d["start"]
+        None:
+            begin("daily", set_of(day), {"day": day})
+    let open = game["result"].filter(|r| r < 0)
+    if len(open) == 0:
+        game["finished"] = true
+        game["idx"] = len(game["set"])
+        return
+    let mut i = 0
+    while game["result"][i] >= 0:
+        i += 1
+    if game["idx"] != i or saved == None:
+        game["idx"] = i
+        game["start"] = time.now()
+        keep()
+    else:
+        game["idx"] = i
+
+fn start_test():
+    begin("test", gen.build(100000000 + seed_now() % 1000000000, year_of(today()) >= gen.EXTRA_FROM_YEAR))
+
+fn start_practice(mode: int):
+    begin("practice", gen.practice(mode, seed_now()), {"ends": time.now() + PRACTICE_SECONDS})
+
+fn answered(g) -> int:
+    return len(g["result"].filter(|r| r >= 0))
+
+fn score_of(g) -> float:
+    return tally(g["set"], g["result"], g["seconds"])
+
+fn record(kind: int, day: str, score: float):
+    let mut games = state["games"]
+    if kind == 0:
+        games = games.filter(|g| not (g["k"] == 0 and g["d"] == day))
+    games.push({"d": day, "k": kind, "s": score})
+    state["games"] = games
+    save()
+
+fn finish():
+    game["finished"] = true
+    game["revealed"] = false
+    let mut kind = -1
+    if game["kind"] == "daily":
+        kind = 0
+    elif game["kind"] == "practice":
+        kind = game["mode"] + 1
+    if answered(game) > 0 and kind >= 0:
+        record(kind, game["day"] if game["kind"] == "daily" else today(), score_of(game))
+    keep()
+
+fn answer(choice: int):
+    if game["revealed"] or game["finished"]:
+        return
+    let i = game["idx"]
+    let p = puzzle(game["set"][i])
+    let elapsed = time.now() - game["start"]
+    game["seconds"][i] = elapsed
+    if game["kind"] == "practice" and len(game["result"]) <= i:
+        game["result"].push(-1)
+    game["result"][i] = 1 if choice == p[3] else 0
+    game["chosen"] = choice
+    game["revealed"] = true
+    keep()
+
+fn advance():
+    game["revealed"] = false
+    game["chosen"] = -1
+    let mut i = game["idx"] + 1
+    if i >= len(game["set"]):
+        finish()
+        return
+    game["idx"] = i
+    game["start"] = time.now()
+    keep()
+
+fn pick(choice: int):
+    if not game["revealed"]:
+        game["chosen"] = choice
+
+fn confirm():
+    if game["chosen"] >= 0:
+        answer(game["chosen"])
+
+fn skip():
+    answer(-1)
+
+fn leave():
+    if game["kind"] == "daily" and not game["finished"]:
+        keep()
+    game = None
+
+fn tick():
+    if game == None or game["finished"]:
+        return
+    if game["kind"] == "practice" and time.now() >= game["ends"]:
+        if game["revealed"]:
+            game["revealed"] = false
+        finish()
+
+# days since a fixed date, for "yyyymmdd" keys (proleptic Gregorian)
+fn day_number(key: str) -> int:
+    let y0 = int(key[0..4])
+    let m = int(key[4..6])
+    let d = int(key[6..8])
+    let y = y0 - 1 if m <= 2 else y0
+    let era = y // 400
+    let yoe = y - era * 400
+    let doy = (153 * (m + (-3 if m > 2 else 9)) + 2) // 5 + d - 1
+    let doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe
+
+# rating(day) = 0.8 * rating before + 0.2 * (average score that day); after more than 100 days without a game of that
+# kind the old rating weighs only 0.1. Returns (rating, games).
+fn rating_of(kind: int):
+    let mut days = {}
+    let mut order = []
+    for g in state["games"]:
+        if g["k"] == kind:
+            if g["d"] not in days:
+                days[g["d"]] = []
+                order.push(g["d"])
+            days[g["d"]].push(g["s"])
+    order.sort()
+    let mut value = 0.0
+    let mut games = 0
+    let mut before = ""
+    for key in order:
+        let scores = days[key]
+        let keep = 0.1 if before != "" and day_number(key) - day_number(before) > 100 else 0.8
+        value = keep * value + (1 - keep) * (sum(scores) / len(scores))
+        before = key
+        games += len(scores)
+    return (value, games)
+
+fn rating(kind: int) -> str:
+    let (value, games) = rating_of(kind)
+    if games == 0:
+        return TEXT["noGames"]
+    return format(value) + f"  ({games} game{'s' if games != 1 else ''})"
+
+# the four practice modes weighted by difficulty (Spark 1, Surge 2, Inferno 3, Mixer 2); only modes that were played
+fn overall():
+    let weights = [1.0, 2.0, 3.0, 2.0]
+    let mut total = 0.0
+    let mut w = 0.0
+    let mut games = 0
+    for m in 0..4:
+        let (value, played) = rating_of(m + 1)
+        if played > 0:
+            total += weights[m] * value
+            w += weights[m]
+            games += played
+    return (0.0 if w == 0 else total / w, games)
+
+# ----- the screens -----
+fn press(label, on_press, style: str = "", attrs = {}):
+    let mut all = {"type": "button"}
+    for (key, value) in attrs:
+        all[key] = value
+    return ui.el("button", [label], style, {"press": on_press}, all)
+
+fn paragraph(text: str, style: str = ""):
+    return ui.el("p", [text], style)
+
+fn card(children, style: str = ""):
+    return ui.el("div", children, "card " + style)
+
+fn home():
+    let day = today()
+    let saved = state["daily"].get(day)
+    let total = len(saved.unwrap_or({"set": []})["set"]) if saved != None else gen.count_for(year_of(day))
+    let done = len(saved.unwrap_or({"result": []})["result"].filter(|r| r >= 0)) if saved != None else 0
+    let line = (f"{total} puzzles, one attempt a day. The clock starts when you tap Start." if done == 0
+        else (f"{done} of {total} answered. The clock of the current puzzle keeps running." if done < total else "Finished."))
+    let label = TEXT["start"] if done == 0 else (TEXT["resume"] if done < total else TEXT["see"])
+    let mut past = []
+    let mut keys = []
+    for (key, value) in state["daily"]:
+        if key != day:
+            keys.push(key)
+    keys.sort()
+    keys.reverse()
+    for key in keys:
+        if len(past) >= 30:
+            break
+        let d = state["daily"][key]
+        let score = tally(d["set"], d["result"], d["seconds"])
+        let whole = len(d["result"].filter(|r| r >= 0)) == len(d["set"])
+        let right = len(d["result"].filter(|r| r == 1))
+        let good = whole and score >= PASS - 0.000000001
+        past.push(card([ui.el("b", [long_date(key)]), paragraph(("Passed · " if good else ("Failed · " if whole else "")) +
+            f"{TEXT['score']} {format(score)} · {right} of {len(d['set'])} right", "good" if good else ("bad" if whole else "muted"))],
+            "good" if good else ("bad" if whole else "")))
+    return ui.el("div", [
+        ui.style(look.CSS),
+        ui.el("header", [ui.title(APP), ui.el("div", [rank_line(overall()[0], true)], "muted")]),
+        paragraph(notice, "card bad") if notice != "" else None,
+        card([ui.el("b", [TEXT["today"]]), paragraph(long_date(day), "muted"), paragraph(line)]),
+        press(label, || go_daily(day), "primary main"),
+        paragraph(TEXT["rating"] + rating(0), "muted"),
+        ui.heading(TEXT["practice"]),
+        ui.el("div", range_of(4).map(mode_button), "modes"),
+        press(TEXT["test"], go_test),
+        ui.heading(TEXT["history"]) if len(past) > 0 else None,
+        ui.el("div", past, "past"),
+        paragraph(TEXT["privacy"], "muted")], "column")
+
+fn range_of(n: int):
+    return list(0..n)
+
+fn mode_button(i: int):
+    return ui.el("button", [ui.el("b", [MODES[i]]), ui.el("span", [BLURBS[i] + "\n" + rating(i + 1)])], "", {"press": || go_practice(i)}, {"type": "button"})
+
+fn go_daily(day: str):
+    start_daily(day)
+
+fn go_practice(i: int):
+    start_practice(i)
+    game["mode"] = i
+
+fn go_test():
+    start_test()
+
+fn clock(seconds) -> str:
+    let s = max(0, int(seconds))
+    return f"{s // 60}:{s % 60:02}"
+
+fn option_row(p, i: int):
+    let mut style = ""
+    if game["revealed"]:
+        if i == p[3]:
+            style = "right"
+        elif i == game["chosen"]:
+            style = "wrong"
+    let mark = "true" if game["chosen"] == i else "false"
+    return press(f"{LETTERS[i]}.  {p[2][i]}", || pick(i), style, {"aria-pressed": mark})
+
+fn quiz():
+    let g = game
+    let i = g["idx"]
+    let entry = g["set"][i]
+    let p = puzzle(entry)
+    let level = entry[0]
+    let elapsed = time.now() - g["start"] if not g["revealed"] else g["seconds"][i]
+    let left = LIMIT[level] - elapsed
+    let mut feedback = []
+    if g["revealed"]:
+        let right = g["result"][i] == 1
+        let head = TEXT["correct"] if right else (TEXT["skipped"] if g["chosen"] < 0 else TEXT["wrong"])
+        feedback.push(card([paragraph(head + p[4], "good" if right else "bad")], "good" if right else "bad"))
+    let buttons = ([press(TEXT["next"] if i + 1 < len(g["set"]) else TEXT["results"], advance, "primary main")] if g["revealed"]
+        else [press(TEXT["confirm"], confirm, "primary main", {"disabled": "disabled"} if g["chosen"] < 0 else {}), press(TEXT["skip"], skip)])
+    let extra = f" · {clock(g['ends'] - time.now())} left" if g["kind"] == "practice" else ""
+    let mut kids = [
+        ui.style(look.CSS),
+        ui.el("div", [ui.el("span", [f"Puzzle {i + 1} of {len(g['set'])} · {LEVELS[level]}{extra}"]),
+            ui.el("span", [clock(left) if left >= 0 else "−" + clock(-left)], "clock late" if left < 0 else "clock")], "progress"),
+        card([paragraph(p[1], "question")]),
+        ui.el("div", range_of(5).map(|k| option_row(p, k)), "options"),
+        paragraph(TEXT["pick"], "muted") if not g["revealed"] else None]
+    for part in feedback:
+        kids.push(part)
+    for part in buttons:
+        kids.push(part)
+    kids.push(press(TEXT["leave"], leave))
+    kids.push(ui.timer(1.0, tick))
+    return ui.el("div", kids, "column")
+
+fn results():
+    let g = game
+    let score = score_of(g)
+    let passed = score >= PASS - 0.000000001
+    let right = len(g["result"].filter(|r| r == 1))
+    let note = "" if g["kind"] == "daily" else (TEXT["testNote"] if g["kind"] == "test" else TEXT["practiceNote"])
+    return ui.el("div", [
+        ui.style(look.CSS),
+        ui.heading(TEXT["score"] + " " + format(score)),
+        paragraph((TEXT["passed"] if passed else TEXT["failed"]) if g["kind"] == "daily" else "", "good" if passed else "bad"),
+        paragraph(f"{right} of {answered(g)} right  ·  {rank_of(score)}"),
+        paragraph(note, "muted"),
+        paragraph(TEXT["tomorrow"], "muted") if g["kind"] == "daily" else None,
+        press(TEXT["back"], leave, "primary main")], "column")
+
+fn app():
+    if game == None:
+        return home()
+    if game["finished"]:
+        return results()
+    return quiz()
+
+ui.run(app, title=APP, width=480, height=780)

@@ -1,0 +1,456 @@
+# desktop - a Windows window holding a WebView2 view, written in Adz on `ffi`. Needs WebView2Loader.dll beside
+# adz.exe (or beside the built exe) and the WebView2 runtime that comes with Windows.
+#
+#   desktop.run(title, width, height, page, reply)
+# shows `page`; each message the page posts goes to reply(message), whose result is posted back to the page.
+use ffi
+use fs
+use os
+
+# window messages
+let WM_DESTROY = 2
+let WM_SIZE = 5
+let WM_SETFOCUS = 7
+let WM_GETMINMAXINFO = 36
+
+# places of the methods in WebView2's tables (WebView2.h)
+let ADD_REF = 1
+let ENVIRONMENT_CREATE_CONTROLLER = 3
+let CONTROLLER_PUT_BOUNDS = 6
+let CONTROLLER_MOVE_FOCUS = 12
+let CONTROLLER_CLOSE = 24
+let CONTROLLER_GET_WEBVIEW = 25
+let WEBVIEW_GET_SETTINGS = 3
+let WEBVIEW_NAVIGATE_TO_STRING = 6
+let WEBVIEW_POST_STRING = 33
+let WEBVIEW_ADD_MESSAGE = 34
+let ARGS_GET_STRING = 5
+let WEBVIEW_NAVIGATE = 5
+let WEBVIEW_ADD_NAVIGATION_STARTING = 7
+let WEBVIEW_ADD_SOURCE_CHANGED = 11
+let WEBVIEW_ADD_PERMISSION_REQUESTED = 23
+let WEBVIEW_EXECUTE_SCRIPT = 29
+let WEBVIEW_RELOAD = 31
+let WEBVIEW_GET_CAN_GO_BACK = 38
+let WEBVIEW_GET_CAN_GO_FORWARD = 39
+let WEBVIEW_GO_BACK = 40
+let WEBVIEW_GO_FORWARD = 41
+let WEBVIEW_STOP = 43
+let WEBVIEW_ADD_NEW_WINDOW = 44
+let WEBVIEW_ADD_TITLE_CHANGED = 46
+let WEBVIEW_GET_SOURCE = 4
+let WEBVIEW_GET_TITLE = 48
+let CONTROLLER_PUT_VISIBLE = 4
+let SETTINGS_PUT_STATUS_BAR = 10
+let SETTINGS_PUT_DEV_TOOLS = 12
+
+let mut win = {}
+
+# a method of a COM object: win32 objects are a pointer to a table of function addresses
+fn method(object: int, index: int, signature: str):
+    return ffi.at(ffi.get(ffi.get(object, "ptr"), "ptr", index * 8), signature)
+
+# a COM object of ours with one Invoke method, as WebView2 wants for its answers
+fn handler(signature: str, invoke):
+    fn query(this, iid, result):
+        ffi.put(result, "ptr", this)
+        return 0
+    fn keep(this):
+        return 1
+    let table = ffi.alloc(32)
+    ffi.put(table, "ptr", ffi.callback("i32(ptr,ptr,ptr)", query), 0)
+    ffi.put(table, "ptr", ffi.callback("u32(ptr)", keep), 8)
+    ffi.put(table, "ptr", ffi.callback("u32(ptr)", keep), 16)
+    ffi.put(table, "ptr", ffi.callback(signature, invoke), 24)
+    let object = ffi.alloc(8)
+    ffi.put(object, "ptr", table)
+    return object
+
+fn data_dir(title: str) -> str:
+    let dir = os.join(os.env("LOCALAPPDATA").unwrap_or("."), title)
+    fs.make_dir(dir)
+    return dir
+
+# what an app keeps between runs: one file for each key, replaced whole so a crash cannot leave half of it
+fn save(app: str, key: str, text: str):
+    let path = os.join(data_dir(app), key)
+    match fs.write(path + ".new", text):
+        Ok(_) => ffi.func("kernel32.dll", "MoveFileExW", "bool(wstr,wstr,u32)")(path + ".new", path, 1)
+        Err(message) => print("could not save " + path + ": " + message)
+
+fn load(app: str, key: str) -> str:
+    return fs.read(os.join(data_dir(app), key)).unwrap_or("")
+
+fn chime():
+    ffi.func("user32.dll", "MessageBeep", "bool(u32)")(64)
+
+fn fail(message: str):
+    ffi.func("user32.dll", "MessageBoxW", "i32(ptr,wstr,wstr,u32)")(win.get("hwnd").unwrap_or(0), message, win["title"], 16)
+    ffi.func("user32.dll", "PostQuitMessage", "void(i32)")(1)
+
+fn fit():
+    if "controller" not in win:
+        return
+    let rect = ffi.alloc(16)
+    ffi.func("user32.dll", "GetClientRect", "bool(ptr,ptr)")(win["hwnd"], rect)
+    method(win["controller"], CONTROLLER_PUT_BOUNDS, "i32(ptr,ptr)")(win["controller"], rect)
+    ffi.free(rect)
+
+# the window's place is remembered for each app
+fn save_place():
+    if ffi.func("user32.dll", "IsIconic", "bool(ptr)")(win["hwnd"]) or ffi.func("user32.dll", "IsZoomed", "bool(ptr)")(win["hwnd"]):
+        return
+    let rect = ffi.alloc(16)
+    ffi.func("user32.dll", "GetWindowRect", "bool(ptr,ptr)")(win["hwnd"], rect)
+    let sides = list(0..4).map(|i| ffi.get(rect, "i32", i * 4))
+    ffi.free(rect)
+    fs.write(win["place"], sides.map(|v| str(v)).join(","))
+
+# the remembered place as [left, top, right, bottom], if a monitor still shows it
+fn saved_place(path: str):
+    if not fs.exists(path):
+        return None
+    let parts = fs.read(path).unwrap_or("").trim().split(",")
+    if len(parts) != 4:
+        return None
+    let sides = parts.map(|v| int(v))
+    let rect = ffi.alloc(16)
+    for (i, side) in enumerate(sides):
+        ffi.put(rect, "i32", side, i * 4)
+    let monitor = ffi.func("user32.dll", "MonitorFromRect", "ptr(ptr,u32)")(rect, 0)
+    ffi.free(rect)
+    if monitor == 0:
+        return None
+    return sides
+
+fn post(text: str):
+    method(win["webview"], WEBVIEW_POST_STRING, "i32(ptr,wstr)")(win["webview"], text)
+
+fn on_message(this, sender, args):
+    let out = ffi.alloc(8)
+    method(args, ARGS_GET_STRING, "i32(ptr,ptr)")(args, out)
+    let text = ffi.get(out, "ptr")
+    ffi.free(out)
+    if text == 0:
+        return 0
+    let message = ffi.text(text)
+    ffi.func("ole32.dll", "CoTaskMemFree", "void(ptr)")(text)
+    let reply = win["reply"]
+    post(reply(message))
+    return 0
+
+# ----- the browser panes -----
+# Each pane is a WebView2 of its own, laid over a placeholder of the page; it keeps running while hidden.
+let mut panes = {}
+
+fn new_pane(id: str):
+    panes[id] = {"id": id, "controller": 0, "view": 0, "url": "", "allow": [], "rect": [0, 0, 0, 0], "creating": false, "title": "", "source": "", "visible": false, "waiting": []}
+
+fn host_of(url: str) -> str:
+    let halves = url.split("://")
+    if len(halves) < 2:
+        return ""
+    let rest = halves[1]
+    let mut host = rest.split("/")[0].split("?")[0].split(":")[0].lower()
+    if host.starts_with("www."):
+        host = host[4..len(host)]
+    return host
+
+# may the pane show this address? Empty allow list = any; about:blank is always fine.
+# Special entries: "@camera" lets a local page use the camera and microphone, "@file" lets it show local file: pages, "@external" opens blocked http links in the default browser.
+fn allowed(id: str, url: str) -> bool:
+    if url == "" or url.starts_with("about:") or url.starts_with("data:"):
+        return true
+    if len(panes[id]["allow"]) == 0:
+        return true
+    if url.starts_with("file:") and "@file" in panes[id]["allow"]:
+        return true
+    let host = host_of(url)
+    return panes[id]["allow"].any(|a| host == a or host.ends_with("." + a))
+
+fn pane_string(object: int, index: int) -> str:
+    let out = ffi.alloc(8)
+    method(object, index, "i32(ptr,ptr)")(object, out)
+    let text = ffi.get(out, "ptr")
+    ffi.free(out)
+    if text == 0:
+        return ""
+    let value = ffi.text(text)
+    ffi.func("ole32.dll", "CoTaskMemFree", "void(ptr)")(text)
+    return value
+
+fn go(url: str, id: str = "main"):
+    if id in panes and panes[id]["view"] != 0 and url != "":
+        method(panes[id]["view"], WEBVIEW_NAVIGATE, "i32(ptr,wstr)")(panes[id]["view"], url)
+
+fn place_pane(id: str):
+    let p = panes[id]
+    if p["controller"] == 0:
+        return
+    let r = p["rect"]
+    let show = p["visible"] and r[2] > 0 and r[3] > 0
+    method(p["controller"], CONTROLLER_PUT_VISIBLE, "i32(ptr,i32)")(p["controller"], 1 if show else 0)
+    if show:
+        let rect = ffi.alloc(16)
+        ffi.put(rect, "i32", r[0], 0)
+        ffi.put(rect, "i32", r[1], 4)
+        ffi.put(rect, "i32", r[0] + r[2], 8)
+        ffi.put(rect, "i32", r[1] + r[3], 12)
+        method(p["controller"], CONTROLLER_PUT_BOUNDS, "i32(ptr,ptr)")(p["controller"], rect)
+        ffi.free(rect)
+
+fn place_panes():
+    for (id, p) in panes:
+        place_pane(id)
+
+fn make_pane_handlers(id: str):
+    fn starting(this, sender, args):
+        if not allowed(id, pane_string(args, 3)):
+            method(args, 8, "i32(ptr,i32)")(args, 1)
+        return 0
+    fn new_window(this, sender, args):
+        let url = pane_string(args, 3)
+        method(args, 6, "i32(ptr,i32)")(args, 1)
+        if allowed(id, url):
+            go(url, id)
+        elif "@external" in panes[id]["allow"] and url.starts_with("http"):
+            ffi.func("shell32.dll", "ShellExecuteW", "ptr(ptr,wstr,wstr,ptr,ptr,i32)")(0, "open", url, 0, 0, 1)
+        return 0
+    # "@camera" in allow: a local file: page of the app may use the camera and the microphone
+    fn permission(this, sender, args):
+        if "@camera" in panes[id]["allow"] and pane_string(args, 3).starts_with("file:"):
+            let kind = ffi.alloc(8)
+            method(args, 4, "i32(ptr,ptr)")(args, kind)
+            let k = ffi.get(kind, "i32")
+            ffi.free(kind)
+            if k == 1 or k == 2:
+                method(args, 7, "i32(ptr,i32)")(args, 1)
+        return 0
+    fn changed(this, sender, args):
+        if panes[id]["view"] != 0:
+            panes[id]["source"] = pane_string(panes[id]["view"], WEBVIEW_GET_SOURCE)
+            panes[id]["title"] = pane_string(panes[id]["view"], WEBVIEW_GET_TITLE)
+        return 0
+    fn made(this, result, controller):
+        panes[id]["creating"] = false
+        if result != 0 or controller == 0:
+            return 0
+        method(controller, ADD_REF, "u32(ptr)")(controller)
+        panes[id]["controller"] = controller
+        let out = ffi.alloc(8)
+        method(controller, CONTROLLER_GET_WEBVIEW, "i32(ptr,ptr)")(controller, out)
+        let view = ffi.get(out, "ptr")
+        panes[id]["view"] = view
+        let token = ffi.alloc(8)
+        method(view, WEBVIEW_ADD_NAVIGATION_STARTING, "i32(ptr,ptr,ptr)")(view, handler("i32(ptr,ptr,ptr)", starting), token)
+        method(view, WEBVIEW_ADD_NEW_WINDOW, "i32(ptr,ptr,ptr)")(view, handler("i32(ptr,ptr,ptr)", new_window), token)
+        method(view, WEBVIEW_ADD_PERMISSION_REQUESTED, "i32(ptr,ptr,ptr)")(view, handler("i32(ptr,ptr,ptr)", permission), token)
+        method(view, WEBVIEW_ADD_SOURCE_CHANGED, "i32(ptr,ptr,ptr)")(view, handler("i32(ptr,ptr,ptr)", changed), token)
+        method(view, WEBVIEW_ADD_TITLE_CHANGED, "i32(ptr,ptr,ptr)")(view, handler("i32(ptr,ptr,ptr)", changed), token)
+        ffi.free(out)
+        ffi.free(token)
+        place_pane(id)
+        go(panes[id]["url"], id)
+        return 0
+    return handler("i32(ptr,i32,ptr)", made)
+
+# the page says where a placeholder is: "id,allow;hosts,x,y,w,h,url" in device pixels, or "gone,id"
+fn set_pane(text: str):
+    let parts = text.split(",")
+    if parts[0] == "gone":
+        if parts[1] in panes:
+            panes[parts[1]]["visible"] = false
+            place_pane(parts[1])
+        return
+    let id = parts[0]
+    if id not in panes:
+        new_pane(id)
+    let p = panes[id]
+    let url = parts[6..len(parts)].join(",")
+    let mut hosts = []
+    for h in parts[1].split(";"):
+        if h != "":
+            hosts.push(h)
+    panes[id]["allow"] = hosts
+    panes[id]["rect"] = [int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5])]
+    panes[id]["visible"] = true
+    if url != p["url"]:
+        panes[id]["url"] = url
+        go(url, id)
+    if p["controller"] == 0 and not p["creating"] and "environment" in win:
+        panes[id]["creating"] = true
+        method(win["environment"], ENVIRONMENT_CREATE_CONTROLLER, "i32(ptr,ptr,ptr)")(win["environment"], win["hwnd"], make_pane_handlers(id))
+    place_pane(id)
+
+# one handler for every script of a pane: answers come back in the order the scripts were sent
+fn script_handler(id: str):
+    fn done(this, code, text):
+        let wait = panes[id]["waiting"]
+        if len(wait) == 0:
+            return 0
+        let first = wait[0]
+        panes[id]["waiting"] = wait[1..len(wait)]
+        let answer = ffi.text(text) if text != 0 and code == 0 else "null"
+        first(answer)
+        refresh()
+        return 0
+    return handler("i32(ptr,i32,ptr)", done)
+
+# runs JavaScript in a pane; on_result gets the answer as JSON text ("null" when it failed)
+fn pane_script(id: str, code: str, on_result):
+    if id not in panes or panes[id]["view"] == 0:
+        on_result("null")
+        return
+    if "script" not in panes[id]:
+        panes[id]["script"] = script_handler(id)
+    panes[id]["waiting"].push(on_result)
+    method(panes[id]["view"], WEBVIEW_EXECUTE_SCRIPT, "i32(ptr,wstr,ptr)")(panes[id]["view"], code, panes[id]["script"])
+
+# draws the app again and sends it to the page, for changes that did not come from the page
+fn refresh():
+    if "reply" in win and "webview" in win:
+        post(win["reply"]("0|ready|"))
+
+# back, forward, reload and stop of a pane
+fn pane_do(what: str, id: str = "main"):
+    if id not in panes or panes[id]["view"] == 0:
+        return
+    let v = panes[id]["view"]
+    if what == "back":
+        method(v, WEBVIEW_GO_BACK, "i32(ptr)")(v)
+    elif what == "forward":
+        method(v, WEBVIEW_GO_FORWARD, "i32(ptr)")(v)
+    elif what == "reload":
+        method(v, WEBVIEW_RELOAD, "i32(ptr)")(v)
+    elif what == "stop":
+        method(v, WEBVIEW_STOP, "i32(ptr)")(v)
+
+fn pane_info(id: str = "main"):
+    if id not in panes or panes[id]["view"] == 0:
+        return {"title": "", "source": "", "back": false, "forward": false}
+    let v = panes[id]["view"]
+    let flag = ffi.alloc(4)
+    method(v, WEBVIEW_GET_CAN_GO_BACK, "i32(ptr,ptr)")(v, flag)
+    let back = ffi.get(flag, "i32") != 0
+    method(v, WEBVIEW_GET_CAN_GO_FORWARD, "i32(ptr,ptr)")(v, flag)
+    let forward = ffi.get(flag, "i32") != 0
+    ffi.free(flag)
+    return {"title": panes[id]["title"], "source": panes[id]["source"], "back": back, "forward": forward}
+
+fn on_controller(this, result, controller):
+    if result != 0 or controller == 0:
+        fail("The screen could not be opened. Install the Microsoft Edge WebView2 Runtime and open the app again.")
+        return 0
+    method(controller, ADD_REF, "u32(ptr)")(controller)
+    win["controller"] = controller
+    let out = ffi.alloc(8)
+    method(controller, CONTROLLER_GET_WEBVIEW, "i32(ptr,ptr)")(controller, out)
+    win["webview"] = ffi.get(out, "ptr")
+    let webview = win["webview"]
+    method(webview, WEBVIEW_GET_SETTINGS, "i32(ptr,ptr)")(webview, out)
+    let settings = ffi.get(out, "ptr")
+    method(settings, SETTINGS_PUT_STATUS_BAR, "i32(ptr,i32)")(settings, 0)
+    method(settings, SETTINGS_PUT_DEV_TOOLS, "i32(ptr,i32)")(settings, 0)
+    let token = ffi.alloc(8)
+    method(webview, WEBVIEW_ADD_MESSAGE, "i32(ptr,ptr,ptr)")(webview, handler("i32(ptr,ptr,ptr)", on_message), token)
+    ffi.free(out)
+    fit()
+    method(webview, WEBVIEW_NAVIGATE_TO_STRING, "i32(ptr,wstr)")(webview, win["page"])
+    method(controller, CONTROLLER_MOVE_FOCUS, "i32(ptr,i32)")(controller, 0)
+    return 0
+
+fn on_environment(this, result, environment):
+    if result != 0 or environment == 0:
+        fail("The screen could not be opened. Install the Microsoft Edge WebView2 Runtime and open the app again.")
+        return 0
+    method(environment, ADD_REF, "u32(ptr)")(environment)
+    win["environment"] = environment
+    method(environment, ENVIRONMENT_CREATE_CONTROLLER, "i32(ptr,ptr,ptr)")(environment, win["hwnd"], handler("i32(ptr,i32,ptr)", on_controller))
+    return 0
+
+let default_proc = ffi.func("user32.dll", "DefWindowProcW", "i64(ptr,u32,u64,i64)")
+
+fn window_proc(hwnd, message, wparam, lparam):
+    if message == WM_SIZE:
+        fit()
+        place_panes()
+        return 0
+    if message == WM_SETFOCUS and "controller" in win:
+        method(win["controller"], CONTROLLER_MOVE_FOCUS, "i32(ptr,i32)")(win["controller"], 0)
+        return 0
+    if message == WM_GETMINMAXINFO and "scale" in win:
+        ffi.put(lparam, "i32", int(360 * win["scale"]), 24)
+        ffi.put(lparam, "i32", int(420 * win["scale"]), 28)
+        return 0
+    if message == WM_DESTROY:
+        save_place()
+        for (id, p) in panes:
+            if p["controller"] != 0:
+                method(p["controller"], CONTROLLER_CLOSE, "i32(ptr)")(p["controller"])
+        if "controller" in win:
+            method(win["controller"], CONTROLLER_CLOSE, "i32(ptr)")(win["controller"])
+        ffi.func("user32.dll", "PostQuitMessage", "void(i32)")(0)
+        return 0
+    return default_proc(hwnd, message, wparam, lparam)
+
+fn dark_title(hwnd: int):
+    let value = ffi.alloc(4)
+    let size = ffi.alloc(4)
+    ffi.put(size, "u32", 4)
+    # HKEY_CURRENT_USER, RRF_RT_REG_DWORD
+    let read = ffi.func("advapi32.dll", "RegGetValueW", "i32(u64,wstr,wstr,u32,ptr,ptr,ptr)")
+    let found = read(2147483649, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", 16, 0, value, size)
+    if found == 0 and ffi.get(value, "u32") == 0:
+        ffi.put(value, "u32", 1)
+        ffi.func("dwmapi.dll", "DwmSetWindowAttribute", "i32(ptr,u32,ptr,u32)")(hwnd, 20, value, 4)
+    ffi.free(value)
+    ffi.free(size)
+
+fn run(title: str, width: int, height: int, page: str, reply):
+    win = {"title": title, "page": page, "reply": reply}
+    let dir = data_dir(title)
+    ffi.log_errors(os.join(dir, "log.txt"))
+    # per-monitor DPI aware, so text stays sharp at any scaling
+    ffi.func("user32.dll", "SetProcessDpiAwarenessContext", "bool(i64)")(-4)
+    ffi.func("ole32.dll", "CoInitializeEx", "i32(ptr,u32)")(0, 2)
+
+    let instance = ffi.func("kernel32.dll", "GetModuleHandleW", "ptr(ptr)")(0)
+    let name = ffi.wstr("AdzWindow")
+    let wc = ffi.alloc(80)
+    ffi.put(wc, "u32", 80, 0)
+    ffi.put(wc, "ptr", ffi.callback("i64(ptr,u32,u64,i64)", window_proc), 8)
+    ffi.put(wc, "ptr", instance, 24)
+    ffi.put(wc, "ptr", ffi.func("user32.dll", "LoadIconW", "ptr(ptr,ptr)")(instance, 1), 32)
+    ffi.put(wc, "ptr", ffi.func("user32.dll", "LoadCursorW", "ptr(ptr,ptr)")(0, 32512), 40)
+    ffi.put(wc, "ptr", 6, 48)
+    ffi.put(wc, "ptr", name, 64)
+    ffi.func("user32.dll", "RegisterClassExW", "u16(ptr)")(wc)
+
+    let metric = ffi.func("user32.dll", "GetSystemMetrics", "i32(i32)")
+    win["scale"] = ffi.func("user32.dll", "GetDpiForSystem", "u32()")() / 96
+    let w = min(int(width * win["scale"]), metric(0) - 40)
+    let h = min(int(height * win["scale"]), metric(1) - 80)
+    let create = ffi.func("user32.dll", "CreateWindowExW", "ptr(u32,wstr,wstr,u32,i32,i32,i32,i32,ptr,ptr,ptr,ptr)")
+    # WS_OVERLAPPEDWINDOW, where it was last time, else centred on the main screen
+    win["place"] = os.join(dir, "window.txt")
+    let mut box = [(metric(0) - w) // 2, max(0, (metric(1) - h) // 2 - 20), w, h]
+    let last = saved_place(win["place"])
+    if last != None:
+        box = [last[0], last[1], last[2] - last[0], last[3] - last[1]]
+    win["hwnd"] = create(0, "AdzWindow", title, 13565952, box[0], box[1], box[2], box[3], 0, 0, instance, 0)
+    dark_title(win["hwnd"])
+    ffi.func("user32.dll", "ShowWindow", "bool(ptr,i32)")(win["hwnd"], 1)
+
+    let create_environment = ffi.func("WebView2Loader.dll", "CreateCoreWebView2EnvironmentWithOptions", "i32(ptr,wstr,ptr,ptr)")
+    let started = create_environment(0, os.join(dir, "webview"), 0, handler("i32(ptr,i32,ptr)", on_environment))
+    if started != 0:
+        fail("The screen could not be opened. Install the Microsoft Edge WebView2 Runtime and open the app again.")
+
+    let msg = ffi.alloc(48)
+    let get_message = ffi.func("user32.dll", "GetMessageW", "i32(ptr,ptr,u32,u32)")
+    let translate = ffi.func("user32.dll", "TranslateMessage", "bool(ptr)")
+    let dispatch = ffi.func("user32.dll", "DispatchMessageW", "i64(ptr)")
+    while get_message(msg, 0, 0, 0) > 0:
+        translate(msg)
+        dispatch(msg)
+    ffi.free(msg)

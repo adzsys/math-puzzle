@@ -1,0 +1,53 @@
+# The seeded random numbers of .NET's System.Random (the Knuth subtractive generator), so that a date gives the same puzzles
+# in Adz as in the C# app. Same algorithm, same numbers, for the same seed.
+let MBIG = 2147483647
+let MSEED = 161803398
+
+fn new_random(seed: int):
+    let mut table = list(0..56).map(|i| 0)
+    let subtraction = MBIG if seed == -2147483648 else abs(seed)
+    let mut mj = MSEED - subtraction
+    table[55] = mj
+    let mut mk = 1
+    for i in 1..55:
+        let ii = (21 * i) % 55
+        table[ii] = mk
+        mk = mj - mk
+        if mk < 0:
+            mk += MBIG
+        mj = table[ii]
+    for k in 1..5:
+        for i in 1..56:
+            table[i] -= table[1 + (i + 30) % 55]
+            if table[i] < 0:
+                table[i] += MBIG
+    return {"t": table, "i": 0, "p": 21}
+
+fn sample_int(mut r) -> int:
+    let mut a = r["i"] + 1
+    let mut b = r["p"] + 1
+    if a >= 56:
+        a = 1
+    if b >= 56:
+        b = 1
+    let mut v = r["t"][a] - r["t"][b]
+    if v == MBIG:
+        v -= 1
+    if v < 0:
+        v += MBIG
+    r["t"][a] = v
+    r["i"] = a
+    r["p"] = b
+    return v
+
+# Next(): 0 up to but not including 2147483647
+fn next_any(mut r) -> int:
+    return sample_int(r)
+
+# Next(max): 0 up to but not including max
+fn next_below(mut r, max: int) -> int:
+    return int(sample_int(r) * (1.0 / MBIG) * max)
+
+# Next(min, max)
+fn next_between(mut r, min: int, max: int) -> int:
+    return int(sample_int(r) * (1.0 / MBIG) * (max - min)) + min
